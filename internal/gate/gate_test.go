@@ -272,11 +272,10 @@ func TestBots(t *testing.T) {
 func TestBrowserChecks(t *testing.T) {
 	g := newTestGate(t, nil)
 	https := withHeader("X-Forwarded-Proto", "https")
-	real := []reqOpt{https, withUA(chromeUA),
-		withHeader("Sec-Fetch-Mode", "navigate"),
-		withHeader("Sec-CH-UA", `"Chromium";v="140", "Not=A?Brand";v="24", "Google Chrome";v="140"`),
-		withHeader("Sec-CH-UA-Mobile", "?0"),
-		withHeader("Sec-CH-UA-Platform", `"Windows"`)}
+	real := []reqOpt{https}
+	for k, v := range chromeHeaders(currentChrome(time.Now())) {
+		real = append(real, withHeader(k, v[0]))
+	}
 
 	isChallenge := func(w *httptest.ResponseRecorder) bool { return strings.Contains(w.Body.String(), `id="tollbooth"`) }
 
@@ -293,25 +292,29 @@ func TestBrowserChecks(t *testing.T) {
 		"safari":       {https, withUA("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")},
 	}
 	for name, opts := range fakes {
-		if w := do(g, http.MethodGet, "/", nil, opts...); w.Code != http.StatusForbidden || isChallenge(w) {
-			t.Errorf("%s: not blocked: %d", name, w.Code)
+		w := do(g, http.MethodGet, "/", nil, opts...)
+		if !isChallenge(w) {
+			t.Errorf("%s: no challenge: %d %s", name, w.Code, w.Body)
+			continue
+		}
+		if c := classOf(t, w.Body.String()); !strings.HasSuffix(c, "-risky") {
+			t.Errorf("%s: counted in %s", name, c)
 		}
 	}
-	if w := do(g, http.MethodGet, "/", nil, withUA(chromeUA)); !isChallenge(w) {
-		t.Errorf("plain http must skip checks: %d", w.Code)
+	for name, opts := range map[string][]reqOpt{"real chrome": real, "plain http": {withUA(chromeUA)}} {
+		if c := classOf(t, do(g, http.MethodGet, "/", nil, opts...).Body.String()); strings.HasSuffix(c, "-risky") {
+			t.Errorf("%s: counted in %s", name, c)
+		}
 	}
 }
 
-func TestBlockCIDR(t *testing.T) {
-	g := newTestGate(t, map[string]string{"TOLLBOOTH_BLOCK_CIDRS": "198.51.100.0/24, 2001:db8::/32"})
-	if w := do(g, http.MethodGet, "/", nil, withIP("198.51.100.20")); w.Code != http.StatusForbidden || w.Body.String() != "Forbidden" {
-		t.Errorf("v4: %d %s", w.Code, w.Body)
-	}
-	if w := do(g, http.MethodGet, "/", nil, withIP("2001:db8::1")); w.Body.String() != "Forbidden" {
-		t.Errorf("v6: %d", w.Code)
-	}
-	if w := do(g, http.MethodGet, "/", nil, withIP("203.0.113.1")); !strings.Contains(w.Body.String(), "tollbooth") {
-		t.Errorf("unlisted: %d", w.Code)
+func TestRiskyCIDR(t *testing.T) {
+	g := newTestGate(t, map[string]string{"TOLLBOOTH_RISKY_CIDRS": "198.51.100.0/24, 2001:db8::/32", "TOLLBOOTH_RISK_BITS": "3"})
+	base := g.cfg.Difficulty
+	for ip, want := range map[string]int{"198.51.100.20": base + 3, "2001:db8::1": base + 3, "203.0.113.1": base} {
+		if d := difficultyOf(t, do(g, http.MethodGet, "/", nil, withIP(ip)).Body.String()); d != strconv.Itoa(want) {
+			t.Errorf("%s: difficulty %s, want %d", ip, d, want)
+		}
 	}
 }
 

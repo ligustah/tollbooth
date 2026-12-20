@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/maxmind/mmdbwriter"
@@ -35,7 +36,7 @@ func writeMMDB(t *testing.T, records map[string]mmdbtype.Map) string {
 	return path
 }
 
-func TestGeoBlocking(t *testing.T) {
+func TestGeoRisk(t *testing.T) {
 	maxmind := writeMMDB(t, map[string]mmdbtype.Map{
 		"198.51.100.0/24": {"autonomous_system_number": mmdbtype.Uint32(45102)},
 		"203.0.113.0/25":  {"country": mmdbtype.Map{"iso_code": mmdbtype.String("CN")}},
@@ -45,19 +46,18 @@ func TestGeoBlocking(t *testing.T) {
 	})
 	g := newTestGate(t, map[string]string{
 		"TOLLBOOTH_GEOIP_DB":        maxmind + " " + ipinfo,
-		"TOLLBOOTH_BLOCK_ASNS":      "AS45102 132203",
-		"TOLLBOOTH_BLOCK_COUNTRIES": "CN",
+		"TOLLBOOTH_RISKY_ASNS":      "AS45102 132203",
+		"TOLLBOOTH_RISKY_COUNTRIES": "CN",
 	})
-	for ip, want := range map[string]int{
-		"198.51.100.9":  http.StatusForbidden,
-		"203.0.113.9":   http.StatusForbidden,
-		"192.0.2.1":     http.StatusForbidden,
-		"203.0.113.200": http.StatusForbidden, // challenged, not blocked
+	for ip, risky := range map[string]bool{
+		"198.51.100.9":  true,
+		"203.0.113.9":   true,
+		"192.0.2.1":     true,
+		"203.0.113.200": false,
 	} {
 		w := do(g, http.MethodGet, "/", nil, withIP(ip))
-		blocked := w.Body.String() == "Forbidden"
-		if w.Code != want || blocked != (ip != "203.0.113.200") {
-			t.Errorf("%s: %d blocked=%v", ip, w.Code, blocked)
+		if c := classOf(t, w.Body.String()); strings.HasSuffix(c, "-risky") != risky {
+			t.Errorf("%s: %d, counted in %s", ip, w.Code, c)
 		}
 	}
 }

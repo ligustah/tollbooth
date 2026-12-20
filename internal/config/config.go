@@ -46,9 +46,10 @@ type Config struct {
 	MaxDifficulty   int
 	AdaptiveMinRate int
 	AdaptiveFactor  float64
-	// SuspicionBits is added to the difficulty, up to MaxDifficulty, for each
-	// header signal that real browsers rarely send; 0 turns this off.
-	SuspicionBits int
+	// RiskBits is added to the difficulty, up to MaxDifficulty, for each risk
+	// signal a request shows. Risky clients always count in buckets of their
+	// own; with 0, they pay only for their own load.
+	RiskBits int
 
 	// ReturningLimit is how many times per day one pass lineage may re-solve
 	// at base difficulty after an IP change or expiry; 0 turns this off.
@@ -64,12 +65,14 @@ type Config struct {
 	Bots       []BotRule
 	VerifyBots bool
 
+	// BrowserChecks makes header contradictions a risk signal.
 	BrowserChecks bool
 
+	// Clients in RiskyCountries, RiskyASNs or RiskyCIDRs show a risk signal.
 	GeoIPDBs       []string
-	BlockCountries []string
-	BlockASNs      []uint32
-	BlockCIDRs     []netip.Prefix
+	RiskyCountries []string
+	RiskyASNs      []uint32
+	RiskyCIDRs     []netip.Prefix
 
 	SiteName     string
 	TemplatePath string
@@ -118,7 +121,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		Difficulty:        e.int("TOLLBOOTH_DIFFICULTY", 16, 1, 30),
 		AdaptiveMinRate:   e.int("TOLLBOOTH_ADAPTIVE_MIN_RATE", 30, 1, 1_000_000),
 		AdaptiveFactor:    e.float("TOLLBOOTH_ADAPTIVE_FACTOR", 4, 1.5, 1000),
-		SuspicionBits:     e.int("TOLLBOOTH_SUSPICION_BITS", 4, 0, 30),
+		RiskBits:          e.int("TOLLBOOTH_RISK_BITS", 0, 0, 30),
 		ReturningLimit:    e.int("TOLLBOOTH_RETURNING_LIMIT", 3, 0, 1000),
 		ReturningGrace:    e.duration("TOLLBOOTH_RETURNING_GRACE", 30*24*time.Hour),
 		ChallengeTTL:      e.duration("TOLLBOOTH_CHALLENGE_TTL", 30*time.Minute),
@@ -187,30 +190,40 @@ func Load(getenv func(string) string) (*Config, error) {
 		c.Bots = append(c.Bots, rule)
 	}
 
-	for _, cc := range list(e.str("TOLLBOOTH_BLOCK_COUNTRIES", "")) {
-		c.BlockCountries = append(c.BlockCountries, strings.ToUpper(cc))
+	for old, now := range map[string]string{
+		"TOLLBOOTH_BLOCK_COUNTRIES": "TOLLBOOTH_RISKY_COUNTRIES",
+		"TOLLBOOTH_BLOCK_ASNS":      "TOLLBOOTH_RISKY_ASNS",
+		"TOLLBOOTH_BLOCK_CIDRS":     "TOLLBOOTH_RISKY_CIDRS",
+		"TOLLBOOTH_SUSPICION_BITS":  "TOLLBOOTH_RISK_BITS",
+	} {
+		if _, ok := e.lookup(old); ok {
+			e.fail(old, fmt.Errorf("replaced by %s, which raises the price instead of blocking", now))
+		}
 	}
-	for _, a := range list(e.str("TOLLBOOTH_BLOCK_ASNS", "")) {
+	for _, cc := range list(e.str("TOLLBOOTH_RISKY_COUNTRIES", "")) {
+		c.RiskyCountries = append(c.RiskyCountries, strings.ToUpper(cc))
+	}
+	for _, a := range list(e.str("TOLLBOOTH_RISKY_ASNS", "")) {
 		n, err := strconv.ParseUint(strings.TrimPrefix(strings.ToUpper(a), "AS"), 10, 32)
 		if err != nil {
-			e.fail("TOLLBOOTH_BLOCK_ASNS", err)
+			e.fail("TOLLBOOTH_RISKY_ASNS", err)
 		}
-		c.BlockASNs = append(c.BlockASNs, uint32(n))
+		c.RiskyASNs = append(c.RiskyASNs, uint32(n))
 	}
-	for _, p := range list(e.str("TOLLBOOTH_BLOCK_CIDRS", "")) {
+	for _, p := range list(e.str("TOLLBOOTH_RISKY_CIDRS", "")) {
 		prefix, err := netip.ParsePrefix(p)
 		if err != nil {
 			addr, aerr := netip.ParseAddr(p)
 			if aerr != nil {
-				e.fail("TOLLBOOTH_BLOCK_CIDRS", err)
+				e.fail("TOLLBOOTH_RISKY_CIDRS", err)
 				continue
 			}
 			prefix = netip.PrefixFrom(addr, addr.BitLen())
 		}
-		c.BlockCIDRs = append(c.BlockCIDRs, prefix.Masked())
+		c.RiskyCIDRs = append(c.RiskyCIDRs, prefix.Masked())
 	}
-	if (len(c.BlockCountries) > 0 || len(c.BlockASNs) > 0) && len(c.GeoIPDBs) == 0 {
-		e.fail("TOLLBOOTH_GEOIP_DB", errors.New("required for TOLLBOOTH_BLOCK_COUNTRIES and TOLLBOOTH_BLOCK_ASNS"))
+	if (len(c.RiskyCountries) > 0 || len(c.RiskyASNs) > 0) && len(c.GeoIPDBs) == 0 {
+		e.fail("TOLLBOOTH_GEOIP_DB", errors.New("required for TOLLBOOTH_RISKY_COUNTRIES and TOLLBOOTH_RISKY_ASNS"))
 	}
 
 	c.MaxDifficulty = e.int("TOLLBOOTH_MAX_DIFFICULTY", min(c.Difficulty+12, 30), c.Difficulty, 30)

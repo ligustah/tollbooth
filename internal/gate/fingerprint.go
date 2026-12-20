@@ -51,6 +51,8 @@ func protoName(p string) string {
 	return "?"
 }
 
+// encodings normalizes an Accept-Encoding list but keeps its order, which is
+// fixed for each browser and often differs for imitations.
 func encodings(v string) string {
 	var out []string
 	for e := range strings.SplitSeq(v, ",") {
@@ -59,7 +61,6 @@ func encodings(v string) string {
 			out = append(out, e)
 		}
 	}
-	slices.Sort(out)
 	if len(out) == 0 {
 		return "-"
 	}
@@ -73,6 +74,15 @@ func firstLanguage(v string) string {
 		return first
 	}
 	return "-"
+}
+
+// withRisk keeps clients that show risk signals in buckets apart from the
+// clean clients of their class, so that their load raises only their price.
+func withRisk(class, fp string, signals []string) (string, string) {
+	if len(signals) == 0 {
+		return class, fp
+	}
+	return class + "-risky", fp + "|" + strings.Join(signals, "+")
 }
 
 // bucketID shortens a fingerprint for embedding in challenge tokens.

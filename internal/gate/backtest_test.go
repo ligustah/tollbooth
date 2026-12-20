@@ -18,7 +18,7 @@ import (
 )
 
 // TestBacktest replays a Caddy JSON access log through the gate's pricing,
-// assuming every client that is not blocked solves its challenge. It runs only
+// assuming every client solves its challenge. It runs only
 // when TOLLBOOTH_BACKTEST_LOG names the log file.
 func TestBacktest(t *testing.T) {
 	path := os.Getenv("TOLLBOOTH_BACKTEST_LOG")
@@ -27,11 +27,12 @@ func TestBacktest(t *testing.T) {
 	}
 	reqs := loadCaddyLog(t, path)
 	for _, p := range []backtestParams{
-		{base: 16, max: 28, minRate: 30, factor: 4, suspicion: 0},
-		{base: 16, max: 28, minRate: 30, factor: 4, suspicion: 4},
-		{base: 16, max: 28, minRate: 10, factor: 4, suspicion: 4},
+		{base: 16, max: 28, minRate: 30, factor: 4, risk: 0},
+		{base: 16, max: 28, minRate: 30, factor: 4, risk: 2},
+		{base: 16, max: 28, minRate: 10, factor: 4, risk: 0},
+		{base: 16, max: 28, minRate: 30, factor: 4, risk: 0, noJS: true},
 	} {
-		t.Run(fmt.Sprintf("minRate=%d,suspicion=%d", p.minRate, p.suspicion), func(t *testing.T) {
+		t.Run(fmt.Sprintf("minRate=%d,risk=%d,noJS=%v", p.minRate, p.risk, p.noJS), func(t *testing.T) {
 			backtest(t, reqs, p)
 		})
 	}
@@ -110,8 +111,11 @@ func loadCaddyLog(t *testing.T, path string) []logReq {
 }
 
 type backtestParams struct {
-	base, max, minRate, suspicion int
-	factor                        float64
+	base, max, minRate, risk int
+	factor                   float64
+	// noJS assumes clients that send at most four headers and no
+	// Sec-Fetch-Mode cannot run the challenge.
+	noJS bool
 }
 
 // Solve rates in hashes per second: a desktop browser with 8 workers, a
@@ -134,11 +138,11 @@ func backtest(t *testing.T, reqs []logReq, p backtestParams) {
 	}
 
 	type group struct {
-		ips, blocked, suspicious, elevated int
-		waits                              []float64
-		coreSeconds                        float64
+		ips, fake, suspicious, elevated int
+		waits                           []float64
+		coreSeconds                     float64
 	}
-	groups := map[bool]*group{false: {}, true: {}}
+	groups := map[string]*group{}
 	slowPrints := map[string]int{}
 	seen := map[string]bool{}
 	next := reqs[0].ts.Truncate(time.Minute).Add(time.Minute)
@@ -152,15 +156,32 @@ func backtest(t *testing.T, reqs []logReq, p backtestParams) {
 			continue
 		}
 		seen[key] = true
-		g := groups[browserLike[key]]
+		signals := suspicion(r.header, r.proto, true, r.ts)
+		fake := fakeBrowser(r.header, true)
+		if fake != "" {
+			signals = append(signals, fake)
+		}
+		name := "crawler (no css/js)"
+		if browserLike[key] {
+			name = "browser, clean headers"
+			if len(signals) > 0 {
+				name = "browser, risk signals"
+			}
+		}
+		g := groups[name]
+		if g == nil {
+			g = &group{}
+			groups[name] = g
+		}
 		g.ips++
-		if fakeBrowser(r.header, true) != "" {
-			g.blocked++
+		if fake != "" {
+			g.fake++
+		}
+		if p.noJS && len(r.header) <= 4 && r.header.Get("Sec-Fetch-Mode") == "" {
 			continue
 		}
-		class, fp := uaClass(r.ua), fingerprint(r.header, r.proto)
-		signals := suspicion(r.header, r.proto, true, r.ts)
-		d := min(a.difficulty(class, fp)+len(signals)*p.suspicion, p.max)
+		class, fp := withRisk(uaClass(r.ua), fingerprint(r.header, r.proto), signals)
+		d := min(a.difficulty(class, fp)+len(signals)*p.risk, p.max)
 		a.solved(class, bucketID(fp))
 		if len(signals) > 0 {
 			g.suspicious++
@@ -181,13 +202,12 @@ func backtest(t *testing.T, reqs []logReq, p backtestParams) {
 	}
 
 	t.Logf("log span %s, %d requests", reqs[len(reqs)-1].ts.Sub(reqs[0].ts).Round(time.Minute), len(reqs))
-	for _, browser := range []bool{false, true} {
-		g := groups[browser]
-		name := map[bool]string{false: "crawler (no css/js)", true: "browser (loaded css/js)"}[browser]
+	for _, name := range sortedKeys(groups) {
+		g := groups[name]
 		solved := len(g.waits)
 		pct := func(n int) float64 { return 100 * float64(n) / float64(max(solved, 1)) }
-		t.Logf("%s: %d IPs, %d blocked, %d solved; %.0f%% suspicious, %.0f%% elevated; %.0f JS core-seconds in total",
-			name, g.ips, g.blocked, solved, pct(g.suspicious), pct(g.elevated), g.coreSeconds)
+		t.Logf("%s: %d IPs, %.0f%% fake browsers, %.0f%% with risk signals, %.0f%% elevated; %.0f JS core-seconds in total",
+			name, g.ips, pct(g.fake), pct(g.suspicious), pct(g.elevated), g.coreSeconds)
 		if solved == 0 {
 			continue
 		}

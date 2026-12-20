@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -62,7 +63,7 @@ func TestSuspicion(t *testing.T) {
 }
 
 func TestSuspicionDifficulty(t *testing.T) {
-	g := newTestGate(t, map[string]string{"TOLLBOOTH_DIFFICULTY": "12", "TOLLBOOTH_CLIENT_PROTO_HEADER": "X-Client-Proto"})
+	g := newTestGate(t, map[string]string{"TOLLBOOTH_DIFFICULTY": "12", "TOLLBOOTH_RISK_BITS": "4", "TOLLBOOTH_CLIENT_PROTO_HEADER": "X-Client-Proto"})
 	page := func(mod func(http.Header)) string {
 		h := chromeHeaders(currentChrome(time.Now()))
 		h.Set("X-Forwarded-Proto", "https")
@@ -90,6 +91,19 @@ func TestSuspicionDifficulty(t *testing.T) {
 		t.Errorf("two signals: difficulty %s, want 20", d)
 	}
 	if containsNotice(body) {
-		t.Error("suspicion alone shows the under-attack notice")
+		t.Error("risk alone shows the under-attack notice")
+	}
+}
+
+func TestRiskyLoadStaysApart(t *testing.T) {
+	a := newAdaptive(16, 28, 30, 4, slog.New(slog.DiscardHandler))
+	class, fp := withRisk("chrome-windows", realFP, []string{"chrome-version-mismatch"})
+	solveN(a, class, fp, 1000)
+	a.tick()
+	if d := a.difficulty(class, fp); d == 16 {
+		t.Error("risky flood not escalated")
+	}
+	if d := a.difficulty("chrome-windows", realFP); d != 16 {
+		t.Errorf("clean clients with the same headers at %d", d)
 	}
 }

@@ -11,9 +11,9 @@ import (
 	"github.com/ligustah/tollbooth/internal/config"
 )
 
-// geoBlocker rejects clients by CIDR, and by country or ASN using MaxMind DB
+// geoList matches clients by CIDR, and by country or ASN using MaxMind DB
 // files in the GeoLite2/DB-IP layout or the IPinfo Lite layout.
-type geoBlocker struct {
+type geoList struct {
 	dbs       []*maxminddb.Reader
 	countries map[string]bool
 	asns      map[uint32]bool
@@ -29,16 +29,16 @@ type geoRecord struct {
 	} `maxminddb:"country"`
 }
 
-func newGeoBlocker(c *config.Config) (*geoBlocker, error) {
-	g := &geoBlocker{
+func newGeoList(c *config.Config) (*geoList, error) {
+	g := &geoList{
 		countries: make(map[string]bool),
 		asns:      make(map[uint32]bool),
-		cidrs:     c.BlockCIDRs,
+		cidrs:     c.RiskyCIDRs,
 	}
-	for _, cc := range c.BlockCountries {
+	for _, cc := range c.RiskyCountries {
 		g.countries[cc] = true
 	}
-	for _, a := range c.BlockASNs {
+	for _, a := range c.RiskyASNs {
 		g.asns[a] = true
 	}
 	if len(g.countries) > 0 || len(g.asns) > 0 {
@@ -54,14 +54,14 @@ func newGeoBlocker(c *config.Config) (*geoBlocker, error) {
 	return g, nil
 }
 
-func (g *geoBlocker) close() {
+func (g *geoList) close() {
 	for _, db := range g.dbs {
 		db.Close()
 	}
 }
 
-// check returns why ip is blocked, or "".
-func (g *geoBlocker) check(ip netip.Addr) string {
+// match returns which listed network ip is in, or "".
+func (g *geoList) match(ip netip.Addr) string {
 	for _, p := range g.cidrs {
 		if p.Contains(ip) {
 			return "cidr:" + p.String()

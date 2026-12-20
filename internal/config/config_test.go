@@ -29,9 +29,9 @@ func TestParse(t *testing.T) {
 		"TOLLBOOTH_UPSTREAM":        "http://caddy:8080",
 		"TOLLBOOTH_BYPASS_COOKIES":  "mybbuser=^[0-9]+_[A-Za-z0-9]{1,50}$ sid",
 		"TOLLBOOTH_BOTS":            "Foobot=Foo.example., Barbot",
-		"TOLLBOOTH_BLOCK_CIDRS":     "10.0.0.1/8 2001:db8::1",
-		"TOLLBOOTH_BLOCK_ASNS":      "AS45102, 132203",
-		"TOLLBOOTH_BLOCK_COUNTRIES": "cn",
+		"TOLLBOOTH_RISKY_CIDRS":     "10.0.0.1/8 2001:db8::1",
+		"TOLLBOOTH_RISKY_ASNS":      "AS45102, 132203",
+		"TOLLBOOTH_RISKY_COUNTRIES": "cn",
 		"TOLLBOOTH_GEOIP_DB":        "/data/asn.mmdb /data/country.mmdb",
 	})
 	if err != nil {
@@ -43,11 +43,11 @@ func TestParse(t *testing.T) {
 	if len(c.Bots) != 2 || c.Bots[0].Domains[0] != "foo.example" || c.Bots[1].Domains != nil {
 		t.Errorf("bots: %+v", c.Bots)
 	}
-	if c.BlockCIDRs[0].String() != "10.0.0.0/8" || c.BlockCIDRs[1].String() != "2001:db8::1/128" {
-		t.Errorf("cidrs: %v", c.BlockCIDRs)
+	if c.RiskyCIDRs[0].String() != "10.0.0.0/8" || c.RiskyCIDRs[1].String() != "2001:db8::1/128" {
+		t.Errorf("cidrs: %v", c.RiskyCIDRs)
 	}
-	if c.BlockASNs[0] != 45102 || c.BlockASNs[1] != 132203 || c.BlockCountries[0] != "CN" || len(c.GeoIPDBs) != 2 {
-		t.Errorf("geo: %v %v %v", c.BlockASNs, c.BlockCountries, c.GeoIPDBs)
+	if c.RiskyASNs[0] != 45102 || c.RiskyASNs[1] != 132203 || c.RiskyCountries[0] != "CN" || len(c.GeoIPDBs) != 2 {
+		t.Errorf("geo: %v %v %v", c.RiskyASNs, c.RiskyCountries, c.GeoIPDBs)
 	}
 }
 
@@ -56,9 +56,10 @@ func TestErrors(t *testing.T) {
 		"short secret":   {"TOLLBOOTH_SECRET": "short"},
 		"bad upstream":   {"TOLLBOOTH_UPSTREAM": "caddy:8080"},
 		"difficulty":     {"TOLLBOOTH_DIFFICULTY": "40"},
-		"asn without db": {"TOLLBOOTH_BLOCK_ASNS": "AS1"},
+		"asn without db": {"TOLLBOOTH_RISKY_ASNS": "AS1"},
 		"bad regex":      {"TOLLBOOTH_BYPASS_PATH": "("},
-		"bad cidr":       {"TOLLBOOTH_BLOCK_CIDRS": "nope"},
+		"bad cidr":       {"TOLLBOOTH_RISKY_CIDRS": "nope"},
+		"old block list": {"TOLLBOOTH_BLOCK_CIDRS": "10.0.0.0/8"},
 	} {
 		if _, err := load(env); err == nil {
 			t.Errorf("%s: no error", name)

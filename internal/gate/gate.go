@@ -22,7 +22,6 @@ const Prefix = "/.tollbooth/"
 // Decisions.
 const (
 	decAllow     = "allow"
-	decBlock     = "block"
 	decChallenge = "challenge"
 )
 
@@ -36,7 +35,7 @@ type Gate struct {
 	signer      *signer
 	replay      *replaySet
 	bots        *botVerifier
-	geo         *geoBlocker
+	geo         *geoList
 	pages       *pages
 	metrics     *metrics
 	adaptive    *adaptive
@@ -49,7 +48,7 @@ type Gate struct {
 // New builds a Gate. upstream may be nil for forward-auth-only use, in which
 // case gated paths answer 404. Call Close when done.
 func New(cfg *config.Config, log *slog.Logger, upstream http.Handler) (*Gate, error) {
-	geo, err := newGeoBlocker(cfg)
+	geo, err := newGeoList(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -145,17 +144,9 @@ func (g *Gate) evaluate(req *request) verdict {
 	if g.cfg.BypassPath != nil && g.cfg.BypassPath.MatchString(req.uri) {
 		return verdict{decision: decAllow, reason: "path"}
 	}
-	if reason := g.geo.check(req.ip); reason != "" {
-		return verdict{decision: decBlock, reason: reason}
-	}
 	bot, verified := g.bots.check(r.Context(), r.UserAgent(), req.ip)
 	if verified {
 		return verdict{decision: decAllow, reason: "bot:" + bot}
-	}
-	if g.cfg.BrowserChecks {
-		if reason := fakeBrowser(r.Header, req.https); reason != "" {
-			return verdict{decision: decBlock, reason: reason}
-		}
 	}
 	for _, rule := range g.cfg.BypassCookies {
 		if c, err := r.Cookie(rule.Name); err == nil && (rule.Value == nil || rule.Value.MatchString(c.Value)) {
@@ -251,7 +242,7 @@ func (g *Gate) serveAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gate) deny(w http.ResponseWriter, req *request, v verdict) {
-	if v.decision == decBlock || req.method == http.MethodOptions {
+	if req.method == http.MethodOptions {
 		g.record(req, v)
 		plain(w, http.StatusForbidden, "Forbidden")
 		return
@@ -261,23 +252,37 @@ func (g *Gate) deny(w http.ResponseWriter, req *request, v verdict) {
 		mode = "resubmit"
 	}
 	now := g.now()
-	class, fp := uaClass(req.r.UserAgent()), g.fingerprint(req)
+	signals := g.risk(req, v, now)
+	class, fp := withRisk(uaClass(req.r.UserAgent()), g.fingerprint(req), signals)
 	attack := g.adaptive.difficulty(class, fp)
-	var signals []string
-	if g.cfg.SuspicionBits > 0 {
-		signals = suspicion(req.r.Header, req.proto, req.https, now)
-	}
-	lineage, difficulty := noLineage, min(attack+len(signals)*g.cfg.SuspicionBits, g.cfg.MaxDifficulty)
+	lineage, difficulty := noLineage, min(attack+len(signals)*g.cfg.RiskBits, g.cfg.MaxDifficulty)
 	if v.lineage != "" && g.redemptions.available(v.lineage, now) {
 		lineage, difficulty, signals = v.lineage, g.cfg.Difficulty, nil
 	}
-	g.record(req, v, "difficulty", difficulty, "suspicion", strings.Join(signals, ","))
+	g.record(req, v, "difficulty", difficulty, "risk", strings.Join(signals, ","))
 	token := g.signer.newChallenge(req.key, difficulty, lineage, class, bucketID(fp), now)
 	d := g.pages.data(language(req.r.Header.Get("Accept-Language")), mode, token)
 	d.UnderAttack = lineage == noLineage && attack > g.cfg.Difficulty
 	if err := g.pages.render(w, http.StatusForbidden, d); err != nil && !errors.Is(err, context.Canceled) {
 		g.log.Debug("render", "err", err)
 	}
+}
+
+// risk lists req's risk signals: traits real browsers rarely show.
+func (g *Gate) risk(req *request, v verdict, now time.Time) []string {
+	signals := suspicion(req.r.Header, req.proto, req.https, now)
+	if g.cfg.BrowserChecks {
+		if reason := fakeBrowser(req.r.Header, req.https); reason != "" {
+			signals = append(signals, reason)
+		}
+	}
+	if reason := g.geo.match(req.ip); reason != "" {
+		signals = append(signals, reason)
+	}
+	if strings.HasPrefix(v.reason, "unverified-bot:") {
+		signals = append(signals, "unverified-bot")
+	}
+	return signals
 }
 
 func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
@@ -292,19 +297,6 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := g.newRequest(r, r.Method, r.URL.RequestURI())
-	if reason := g.geo.check(req.ip); reason != "" {
-		g.record(req, verdict{decision: decBlock, reason: reason})
-		plain(w, http.StatusForbidden, "Forbidden")
-		return
-	}
-	if g.cfg.BrowserChecks {
-		if reason := fakeBrowser(r.Header, req.https); reason != "" {
-			g.record(req, verdict{decision: decBlock, reason: reason})
-			plain(w, http.StatusForbidden, "Forbidden")
-			return
-		}
-	}
-
 	now := g.now()
 	ch, err := g.signer.parseChallenge(r.PostForm.Get("t"), req.key, g.cfg.ChallengeTTL, now)
 	if err == nil && !checkWork(ch.seed, r.PostForm.Get("n"), ch.difficulty) {

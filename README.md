@@ -27,21 +27,22 @@ there.
 
 ## Decision order
 
+Tollbooth never blocks: anyone who pays may enter. The price depends on load
+and risk (see [Difficulty](#difficulty)).
+
 1. `TOLLBOOTH_BYPASS_PATH` matches the request URI (path and query): allow.
-2. The client IP matches a blocked CIDR, country or ASN: block (`403`).
-3. The user agent claims a listed bot, and the IP is verified if the rule has
+2. The user agent claims a listed bot, and the IP is verified if the rule has
    domains: allow.
-4. The headers contradict the browser the user agent claims (HTTPS only): block.
-5. A `TOLLBOOTH_BYPASS_COOKIES` cookie is present and matches: allow.
-6. A valid pass cookie for this IP: allow.
-7. Otherwise, a challenge. `GET` and `HEAD` get the challenge page; after
+3. A `TOLLBOOTH_BYPASS_COOKIES` cookie is present and matches: allow.
+4. A valid pass cookie for this IP: allow.
+5. Otherwise, a challenge. `GET` and `HEAD` get the challenge page; after
    solving, the page reloads the same URL. Other methods get a page explaining
    that the submission was held back. It renews the pass, then offers
    **Send again** (the browser re-posts the original form) or **Go back**.
    `OPTIONS` gets a plain `403`.
 
 The challenge is stateless: it is an HMAC over the time, difficulty, a random
-seed and the client IP, and it is valid for 5 minutes. The only state is a
+seed and the client IP, and it is valid for 30 minutes. The only state is a
 bounded set of used seeds, which rejects replays.
 
 ## Difficulty
@@ -71,18 +72,26 @@ step doubles the work. It adapts on its own:
   - Solves in an escalated fingerprint do not count for the class. A crawler
     with a stable fingerprint therefore pays alone. One that varies its headers
     spreads over many fingerprints, and then its whole class pays.
-- **Suspicious headers.** Over HTTPS, a client claiming to be Chrome, Firefox
-  or Safari pays `TOLLBOOTH_SUSPICION_BITS` extra for each of these signals,
-  from its first request:
-  - it doesn't accept Brotli (`br`) compression;
-  - it uses HTTP/1.1 (needs the client's HTTP version; see
-    `TOLLBOOTH_CLIENT_PROTO_HEADER`);
-  - it claims a Chrome version more than about nine months old, estimated
-    from the clock;
-  - it sends `Sec-CH-UA` without `Sec-CH-UA-Mobile` or `Sec-CH-UA-Platform`.
+- **Risk.** Some traits are rare in real browsers. A client that shows any of
+  them is counted in buckets of its own (its class gets a `-risky` suffix),
+  so its load raises only its own price. These are the signals:
+  - over HTTPS, a client claiming to be Chrome, Firefox or Safari:
+    - doesn't accept Brotli (`br`) compression;
+    - uses HTTP/1.1 (needs the client's HTTP version; see
+      `TOLLBOOTH_CLIENT_PROTO_HEADER`);
+    - sends headers that contradict its user agent (with
+      `TOLLBOOTH_BROWSER_CHECKS`): no `Sec-Fetch-Mode` from Chrome 90+,
+      Firefox 90+ or Safari 17+, or Chromium client hints that are missing or
+      whose version, mobile flag or platform contradicts the user agent;
+  - a Chrome user agent:
+    - claims a version more than about nine months old, estimated from the
+      clock;
+    - sends `Sec-CH-UA` without `Sec-CH-UA-Mobile` or `Sec-CH-UA-Platform`;
+  - the IP is in `TOLLBOOTH_RISKY_CIDRS`, `_COUNTRIES` or `_ASNS`;
+  - the user agent claims a listed bot that failed DNS verification.
 
-  Proxies and old systems can cause these too, so they only raise the price,
-  never block. The `challenge` log line lists them under `suspicion`.
+  `TOLLBOOTH_RISK_BITS` also adds that much difficulty per signal; by default
+  it adds none. The `challenge` log line lists the signals under `risk`.
 - **Under attack.** While a client's adaptive difficulty is above the base, the page
   says the site is under heavy automated traffic. After a second, it shows the
   expected time on that device.
@@ -138,7 +147,7 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_MAX_DIFFICULTY` | base + 12, at most 30 | Ceiling for adaptive escalation; set it equal to the base to turn escalation off. |
 | `TOLLBOOTH_ADAPTIVE_MIN_RATE` | `30` | First-time solves per minute in one bucket below which it never escalates. |
 | `TOLLBOOTH_ADAPTIVE_FACTOR` | `4` | Escalate when a bucket solves this many times its baseline. |
-| `TOLLBOOTH_SUSPICION_BITS` | `4` | Extra difficulty per suspicious header signal, up to `TOLLBOOTH_MAX_DIFFICULTY`; `0` turns this off. |
+| `TOLLBOOTH_RISK_BITS` | `0` | Extra difficulty per risk signal, up to `TOLLBOOTH_MAX_DIFFICULTY`. |
 | `TOLLBOOTH_RETURNING_LIMIT` | `3` | Base-difficulty re-solves per day for a returning visitor's pass; `0` turns this off. |
 | `TOLLBOOTH_RETURNING_GRACE` | `720h` | How long after expiry a pass still counts as a returning visitor's. |
 | `TOLLBOOTH_CHALLENGE_TTL` | `30m` | Long enough for a slow phone at the ceiling. |
@@ -150,11 +159,11 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_BYPASS_COOKIES` | – | Space-separated `name` or `name=regex`, e.g. `mybbuser=^[0-9]+_[A-Za-z0-9]{50}$`. |
 | `TOLLBOOTH_BOTS` | see below | Comma-separated `UA-substring[=domain\|domain]`. |
 | `TOLLBOOTH_VERIFY_BOTS` | `true` | Check reverse and forward DNS for rules that list domains. |
-| `TOLLBOOTH_BROWSER_CHECKS` | `true` | |
+| `TOLLBOOTH_BROWSER_CHECKS` | `true` | Header contradictions count as a risk signal. |
 | `TOLLBOOTH_GEOIP_DB` | – | Space-separated `.mmdb` paths in GeoLite2, DB-IP Lite or IPinfo Lite format. |
-| `TOLLBOOTH_BLOCK_COUNTRIES` | – | e.g. `CN, RU` |
-| `TOLLBOOTH_BLOCK_ASNS` | – | e.g. `AS45102, 132203` |
-| `TOLLBOOTH_BLOCK_CIDRS` | – | e.g. `198.51.100.0/24, 2001:db8::/32` |
+| `TOLLBOOTH_RISKY_COUNTRIES` | – | Risk signal, e.g. `CN, RU`. Needs `TOLLBOOTH_GEOIP_DB`. |
+| `TOLLBOOTH_RISKY_ASNS` | – | Risk signal, e.g. `AS45102, 132203`. Needs `TOLLBOOTH_GEOIP_DB`. |
+| `TOLLBOOTH_RISKY_CIDRS` | – | Risk signal, e.g. `198.51.100.0/24, 2001:db8::/32` |
 | `TOLLBOOTH_SITE_NAME` | – | Shown on the default page. |
 | `TOLLBOOTH_TEMPLATE` | – | A custom page as a Go `html/template`; see below. |
 | `TOLLBOOTH_ASSETS_DIR` | – | Served at `/.tollbooth/assets/` (logo, CSS). |
@@ -165,12 +174,6 @@ Default bots: Googlebot, Google-InspectionTool, bingbot, Applebot and YandexBot,
 each verified by DNS. DuckDuckBot, Discordbot, TelegramBot, Twitterbot,
 Slackbot, facebookexternalhit, WhatsApp and LinkedInBot are matched by user
 agent only.
-
-Browser checks block only header combinations that no real browser sends over
-HTTPS:
-- Chrome 90+, Firefox 90+ or Safari 17+ without `Sec-Fetch-Mode`.
-- Chromium without `Sec-CH-UA`, or with a `Sec-CH-UA` whose version, mobile flag
-  or platform (Windows/macOS) contradicts the user agent.
 
 ### Custom page
 
@@ -194,8 +197,8 @@ estimate (`.tb-estimate`), the status line (`.tb-status`), the buttons
 
 ## Logs and metrics
 
-The logs are JSON on stdout, one line per decision (`challenge`, `block`,
-`allow` for bots, `verify-ok` with `solve_ms`, `verify-fail` with a reason),
+The logs are JSON on stdout, one line per decision (`challenge` with
+`difficulty` and `risk`, `allow` for bots, `verify-ok` with `solve_ms`, `verify-fail` with a reason),
 with the IP, method, host, URI and user agent.
 
 The metrics are `tollbooth_requests_total{decision,reason}`,

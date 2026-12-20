@@ -25,7 +25,7 @@ func TestUAClass(t *testing.T) {
 }
 
 const (
-	realFP    = "chrome-windows|h2|br+deflate+gzip+zstd|de-de|abc"
+	realFP    = "chrome-windows|h2|gzip+deflate+br+zstd|de-de|abc"
 	crawlerFP = "chrome-windows|h1|gzip|zh-cn|xyz"
 )
 
@@ -126,7 +126,7 @@ func TestFingerprint(t *testing.T) {
 		"X-Client-Proto":  {"HTTP/2.0"},
 	}
 	fp := fingerprint(h, "HTTP/2.0", "X-Client-Proto")
-	if !strings.HasPrefix(fp, "chrome-windows|h2|br+deflate+gzip+zstd|de-de|") {
+	if !strings.HasPrefix(fp, "chrome-windows|h2|gzip+deflate+br+zstd|de-de|") {
 		t.Errorf("fingerprint = %q", fp)
 	}
 	h.Del("Cookie")
@@ -141,6 +141,15 @@ func TestFingerprint(t *testing.T) {
 }
 
 func containsNotice(page string) bool { return strings.Contains(page, `class="tb-notice"`) }
+
+func classOf(t *testing.T, page string) string {
+	t.Helper()
+	m := challengeAttr.FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("no challenge in page")
+	}
+	return strings.Split(m[1], ".")[4]
+}
 
 func difficultyOf(t *testing.T, page string) string {
 	t.Helper()
