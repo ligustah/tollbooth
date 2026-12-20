@@ -3,6 +3,7 @@ package gate
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,5 +60,17 @@ func TestGeoRisk(t *testing.T) {
 		if c := classOf(t, w.Body.String()); strings.HasSuffix(c, "-risky") != risky {
 			t.Errorf("%s: %d, counted in %s", ip, w.Code, c)
 		}
+	}
+}
+
+func BenchmarkRiskyCIDRs(b *testing.B) {
+	var cidrs []netip.Prefix
+	for i := range 439 {
+		cidrs = append(cidrs, netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(i % 200), byte(i / 200), 0, 0}), 16))
+	}
+	g := &geoList{cidrs: cidrs}
+	ip := netip.MustParseAddr("203.0.113.9")
+	for b.Loop() {
+		g.match(ip)
 	}
 }

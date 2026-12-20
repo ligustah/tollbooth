@@ -1,6 +1,9 @@
 package config
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +51,23 @@ func TestParse(t *testing.T) {
 	}
 	if c.RiskyASNs[0] != 45102 || c.RiskyASNs[1] != 132203 || c.RiskyCountries[0] != "CN" || len(c.GeoIPDBs) != 2 {
 		t.Errorf("geo: %v %v %v", c.RiskyASNs, c.RiskyCountries, c.GeoIPDBs)
+	}
+}
+
+func TestRiskyCIDRsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cidrs.txt")
+	if err := os.WriteFile(path, []byte("# cloud\n192.0.2.0/24  # one\n\n2001:db8::/32, 198.51.100.7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := load(map[string]string{"TOLLBOOTH_RISKY_CIDRS": "10.0.0.0/8", "TOLLBOOTH_RISKY_CIDRS_FILE": path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(c.RiskyCIDRs); got != "[10.0.0.0/8 192.0.2.0/24 2001:db8::/32 198.51.100.7/32]" {
+		t.Errorf("cidrs: %s", got)
+	}
+	if _, err := load(map[string]string{"TOLLBOOTH_RISKY_CIDRS_FILE": path + ".missing"}); err == nil {
+		t.Error("missing file accepted")
 	}
 }
 

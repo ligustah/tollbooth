@@ -210,7 +210,18 @@ func Load(getenv func(string) string) (*Config, error) {
 		}
 		c.RiskyASNs = append(c.RiskyASNs, uint32(n))
 	}
-	for _, p := range list(e.str("TOLLBOOTH_RISKY_CIDRS", "")) {
+	cidrs := list(e.str("TOLLBOOTH_RISKY_CIDRS", ""))
+	if path, ok := e.lookup("TOLLBOOTH_RISKY_CIDRS_FILE"); ok {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			e.fail("TOLLBOOTH_RISKY_CIDRS_FILE", err)
+		}
+		for line := range strings.Lines(string(b)) {
+			line, _, _ = strings.Cut(line, "#")
+			cidrs = append(cidrs, list(strings.TrimSpace(line))...)
+		}
+	}
+	for _, p := range cidrs {
 		prefix, err := netip.ParsePrefix(p)
 		if err != nil {
 			addr, aerr := netip.ParseAddr(p)

@@ -164,6 +164,7 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_RISKY_COUNTRIES` | – | Risk signal, e.g. `CN, RU`. Needs `TOLLBOOTH_GEOIP_DB`. |
 | `TOLLBOOTH_RISKY_ASNS` | – | Risk signal, e.g. `AS45102, 132203`. Needs `TOLLBOOTH_GEOIP_DB`. |
 | `TOLLBOOTH_RISKY_CIDRS` | – | Risk signal, e.g. `198.51.100.0/24, 2001:db8::/32` |
+| `TOLLBOOTH_RISKY_CIDRS_FILE` | – | More risky CIDRs from a file: one or more per line, `#` starts a comment. |
 | `TOLLBOOTH_SITE_NAME` | – | Shown on the default page. |
 | `TOLLBOOTH_TEMPLATE` | – | A custom page as a Go `html/template`; see below. |
 | `TOLLBOOTH_ASSETS_DIR` | – | Served at `/.tollbooth/assets/` (logo, CSS). |
