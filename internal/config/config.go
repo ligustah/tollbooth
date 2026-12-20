@@ -103,8 +103,10 @@ const DefaultBots = "Googlebot=googlebot.com|google.com, " +
 	"bingbot=search.msn.com, " +
 	"Applebot=applebot.apple.com, " +
 	"YandexBot=yandex.ru|yandex.net|yandex.com, " +
-	"DuckDuckBot, Discordbot, TelegramBot, Twitterbot, Slackbot, " +
-	"facebookexternalhit, WhatsApp, LinkedInBot"
+	"DuckDuckBot, " +
+	"Discordbot, TelegramBot, Twitterbot, Slackbot, facebookexternalhit, WhatsApp, " +
+	"LinkedInBot, SkypeUriPreview, Mastodon/, Cardyb, redditbot, Pinterestbot, " +
+	"vkShare, Synapse, ZulipURLPreview, Iframely, Embedly"
 
 // FromEnv reads the configuration from the process environment.
 func FromEnv() (*Config, error) {

@@ -173,13 +173,15 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_LOG_LEVEL` | `info` | `debug` also logs every allowed request. |
 
 Default bots: Googlebot, Google-InspectionTool, bingbot, Applebot and YandexBot,
-each verified by DNS. DuckDuckBot, Discordbot, TelegramBot, Twitterbot,
-Slackbot, facebookexternalhit, WhatsApp and LinkedInBot are matched by user
-agent only. Anyone can send those user agents, so each of them passes only
-while its allowance lasts (`TOLLBOOTH_BOT_ALLOWANCE` per minute). A flood of
-fake Discordbots then gets the challenge, and only Discord's link previews
-suffer until it stops. Every listed bot adds its own allowance, so keep the
-list short.
+each verified by DNS. DuckDuckBot and these link-preview bots are matched by
+user agent only: Discord, Telegram, X, Slack, Facebook/Instagram/iMessage,
+WhatsApp, LinkedIn, Teams/Skype, Mastodon, Bluesky, Reddit, Pinterest, VK,
+Matrix (Synapse), Zulip, Iframely and Embedly.
+
+Anyone can send those user agents, so each of them passes only while its
+allowance lasts (`TOLLBOOTH_BOT_ALLOWANCE` per minute). A flood of fake
+Discordbots then gets the challenge, and only Discord's link previews suffer
+until it stops. Every listed bot adds its own allowance.
 
 ### Custom page
 
