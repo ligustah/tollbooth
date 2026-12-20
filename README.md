@@ -32,9 +32,10 @@ and risk (see [Difficulty](#difficulty)).
 
 1. `TOLLBOOTH_BYPASS_PATH` matches the request URI (path and query): allow.
 2. The user agent claims a listed bot, and the IP is verified if the rule has
-   domains: allow.
+   domains, or the bot is within its allowance if it has none: allow.
 3. A `TOLLBOOTH_BYPASS_COOKIES` cookie is present and matches: allow.
-4. A valid pass cookie for this IP: allow.
+4. A valid pass cookie for this IP: allow. A pass past half its lifetime is
+   renewed on the way, so active visitors never solve again.
 5. Otherwise, a challenge. `GET` and `HEAD` get the challenge page; after
    solving, the page reloads the same URL. Other methods get a page explaining
    that the submission was held back. It renews the pass, then offers
@@ -151,7 +152,7 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_RETURNING_LIMIT` | `3` | Base-difficulty re-solves per day for a returning visitor's pass; `0` turns this off. |
 | `TOLLBOOTH_RETURNING_GRACE` | `720h` | How long after expiry a pass still counts as a returning visitor's. |
 | `TOLLBOOTH_CHALLENGE_TTL` | `30m` | Long enough for a slow phone at the ceiling. |
-| `TOLLBOOTH_PASS_TTL` | `168h` | |
+| `TOLLBOOTH_PASS_TTL` | `168h` | Renewed once less than half is left. |
 | `TOLLBOOTH_REPLAY_CAP` | `200000` | Maximum number of used seeds remembered per challenge TTL + 1 minute. |
 | `TOLLBOOTH_COOKIE_NAME` | `tollbooth` | |
 | `TOLLBOOTH_COOKIE_SECURE` | `true` | |
@@ -231,6 +232,37 @@ handle {
 		header_up X-Client-Proto {http.request.proto}
 	}
 	reverse_proxy app:8080
+}
+```
+
+`forward_auth` drops the `Set-Cookie` of a `200` answer, so renewed passes
+never reach the browser and visitors solve again when the pass runs out. To
+deliver them, spell `forward_auth` out:
+
+```caddyfile
+handle {
+	route {
+		reverse_proxy tollbooth:8923 {
+			method GET
+			rewrite /.tollbooth/auth
+			header_up X-Forwarded-Method {method}
+			header_up X-Forwarded-Uri {uri}
+			header_up X-Real-IP {remote_host}
+			header_up X-Client-Proto {http.request.proto}
+			@renew {
+				status 2xx
+				header Set-Cookie *
+			}
+			handle_response @renew {
+				header +Set-Cookie {rp.header.Set-Cookie}
+			}
+			@allowed status 2xx
+			handle_response @allowed {
+				vars
+			}
+		}
+		reverse_proxy app:8080
+	}
 }
 ```
 

@@ -135,8 +135,10 @@ func (g *Gate) fingerprint(req *request) string {
 type verdict struct {
 	decision string
 	reason   string
-	// lineage is set when challenging a returning visitor.
+	// lineage is set when challenging a returning visitor, and when
+	// allowing one whose pass is due for renewal.
 	lineage string
+	renew   bool
 }
 
 func (g *Gate) evaluate(req *request) verdict {
@@ -155,6 +157,8 @@ func (g *Gate) evaluate(req *request) verdict {
 	}
 	p, err := g.checkPass(req)
 	switch {
+	case err == nil && p.expires.Sub(g.now()) < g.cfg.PassTTL/2:
+		return verdict{decision: decAllow, reason: "token-renewed", lineage: p.lineage, renew: true}
 	case err == nil:
 		return verdict{decision: decAllow, reason: "token"}
 	case bot != "":
@@ -194,6 +198,9 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.record(req, v)
+	if v.renew {
+		http.SetCookie(w, g.passCookie(req, v.lineage, g.now()))
+	}
 	g.upstream.ServeHTTP(w, r)
 }
 
@@ -238,6 +245,9 @@ func (g *Gate) serveAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.record(req, v)
+	if v.renew {
+		http.SetCookie(w, g.passCookie(req, v.lineage, g.now()))
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -326,11 +336,19 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 		lineage, kind = newLineage(), "new"
 		g.adaptive.solved(ch.class, ch.bucket)
 	}
+	http.SetCookie(w, g.passCookie(req, lineage, now))
+	noStore(w.Header())
+	g.metrics.inc("verify-ok", kind)
+	g.log.Info("verify-ok", append(g.attrs(req, kind), "class", ch.class, "difficulty", ch.difficulty, "solve_ms", solveMS)...)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gate) passCookie(req *request, lineage string, now time.Time) *http.Cookie {
 	maxAge := g.cfg.PassTTL
 	if g.cfg.ReturningLimit > 0 {
 		maxAge += g.cfg.ReturningGrace
 	}
-	http.SetCookie(w, &http.Cookie{
+	return &http.Cookie{
 		Name:     g.cfg.CookieName,
 		Value:    g.signer.newPass(req.key, lineage, now.Add(g.cfg.PassTTL)),
 		Path:     "/",
@@ -338,11 +356,7 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		Secure:   g.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
-	})
-	noStore(w.Header())
-	g.metrics.inc("verify-ok", kind)
-	g.log.Info("verify-ok", append(g.attrs(req, kind), "class", ch.class, "difficulty", ch.difficulty, "solve_ms", solveMS)...)
-	w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // serveCheck answers 204 if the request carries a valid pass, letting the

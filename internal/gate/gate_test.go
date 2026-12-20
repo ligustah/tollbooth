@@ -187,6 +187,46 @@ func TestPassExpiry(t *testing.T) {
 	}
 }
 
+func TestPassRenewal(t *testing.T) {
+	g := newTestGate(t, map[string]string{"TOLLBOOTH_PASS_TTL": "1h"})
+	old := solvePass(t, g, "203.0.113.7")
+	at := func(d time.Duration) { g.now = func() time.Time { return time.Now().Add(d) } }
+	renewed := func(w *httptest.ResponseRecorder) *http.Cookie {
+		t.Helper()
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d", w.Code)
+		}
+		for _, c := range w.Result().Cookies() {
+			if c.Name == "tollbooth" {
+				return c
+			}
+		}
+		return nil
+	}
+
+	at(20 * time.Minute)
+	if c := renewed(do(g, http.MethodGet, "/", nil, withCookie(old))); c != nil {
+		t.Errorf("renewed early: %v", c)
+	}
+	at(40 * time.Minute)
+	fresh := renewed(do(g, http.MethodGet, "/", nil, withCookie(old)))
+	if fresh == nil {
+		t.Fatal("not renewed past half its lifetime")
+	}
+	auth := do(g, http.MethodGet, Prefix+"auth", nil, withCookie(old), withHeader("X-Forwarded-Uri", "/"))
+	if renewed(auth) == nil {
+		t.Error("forward-auth did not renew")
+	}
+
+	at(90 * time.Minute)
+	if w := do(g, http.MethodGet, "/", nil, withCookie(old)); w.Code != http.StatusPaymentRequired {
+		t.Errorf("old pass: %d", w.Code)
+	}
+	if w := do(g, http.MethodGet, "/", nil, withCookie(fresh)); w.Code != http.StatusOK {
+		t.Errorf("renewed pass: %d", w.Code)
+	}
+}
+
 func TestMethods(t *testing.T) {
 	g := newTestGate(t, nil)
 	post := do(g, http.MethodPost, "/newreply.php", strings.NewReader("message=hi"))
