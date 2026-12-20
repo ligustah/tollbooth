@@ -30,21 +30,24 @@ const (
 // including the forward-auth endpoint Prefix+"auth"; other requests are
 // gated and, if allowed, passed to the upstream handler.
 type Gate struct {
-	cfg      *config.Config
-	log      *slog.Logger
-	upstream http.Handler
-	signer   *signer
-	replay   *replaySet
-	bots     *botVerifier
-	geo      *geoBlocker
-	pages    *pages
-	metrics  *metrics
-	assets   http.Handler
-	now      func() time.Time
+	cfg         *config.Config
+	log         *slog.Logger
+	upstream    http.Handler
+	signer      *signer
+	replay      *replaySet
+	bots        *botVerifier
+	geo         *geoBlocker
+	pages       *pages
+	metrics     *metrics
+	adaptive    *adaptive
+	redemptions *redemptions
+	assets      http.Handler
+	now         func() time.Time
+	stop        chan struct{}
 }
 
 // New builds a Gate. upstream may be nil for forward-auth-only use, in which
-// case gated paths answer 404.
+// case gated paths answer 404. Call Close when done.
 func New(cfg *config.Config, log *slog.Logger, upstream http.Handler) (*Gate, error) {
 	geo, err := newGeoBlocker(cfg)
 	if err != nil {
@@ -56,18 +59,23 @@ func New(cfg *config.Config, log *slog.Logger, upstream http.Handler) (*Gate, er
 		return nil, err
 	}
 	g := &Gate{
-		cfg:      cfg,
-		log:      log,
-		upstream: upstream,
-		signer:   newSigner(cfg.Secret),
-		replay:   newReplaySet(cfg.ChallengeTTL+time.Minute, cfg.ReplayCap),
-		bots:     newBotVerifier(cfg.Bots, cfg.VerifyBots),
-		geo:      geo,
-		pages:    pages,
-		metrics:  newMetrics(),
-		now:      time.Now,
+		cfg:         cfg,
+		log:         log,
+		upstream:    upstream,
+		signer:      newSigner(cfg.Secret),
+		replay:      newReplaySet(cfg.ChallengeTTL+time.Minute, cfg.ReplayCap),
+		bots:        newBotVerifier(cfg.Bots, cfg.VerifyBots),
+		geo:         geo,
+		pages:       pages,
+		metrics:     newMetrics(),
+		adaptive:    newAdaptive(cfg.Difficulty, cfg.MaxDifficulty, cfg.AdaptiveMinRate, cfg.AdaptiveFactor, log),
+		redemptions: newRedemptions(cfg.ReturningLimit, 24*time.Hour),
+		now:         time.Now,
+		stop:        make(chan struct{}),
 	}
+	go g.adaptive.run(g.stop)
 	g.metrics.gauge("tollbooth_replay_entries", func() float64 { return float64(g.replay.size()) })
+	g.metrics.gaugeVec("tollbooth_difficulty", "class", g.adaptive.levels)
 	if cfg.AssetsDir != "" {
 		files := http.FileServer(http.Dir(cfg.AssetsDir))
 		g.assets = http.StripPrefix(Prefix+"assets", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,8 +90,11 @@ func New(cfg *config.Config, log *slog.Logger, upstream http.Handler) (*Gate, er
 	return g, nil
 }
 
-// Close releases the GeoIP databases.
-func (g *Gate) Close() { g.geo.close() }
+// Close stops background work and releases the GeoIP databases.
+func (g *Gate) Close() {
+	close(g.stop)
+	g.geo.close()
+}
 
 // Metrics serves Prometheus metrics.
 func (g *Gate) Metrics() http.Handler { return g.metrics }
@@ -108,47 +119,52 @@ func (g *Gate) newRequest(r *http.Request, method, uri string) *request {
 type verdict struct {
 	decision string
 	reason   string
+	// lineage is set when challenging a returning visitor.
+	lineage string
 }
 
 func (g *Gate) evaluate(req *request) verdict {
 	r := req.r
 	if g.cfg.BypassPath != nil && g.cfg.BypassPath.MatchString(req.uri) {
-		return verdict{decAllow, "path"}
+		return verdict{decision: decAllow, reason: "path"}
 	}
 	if reason := g.geo.check(req.ip); reason != "" {
-		return verdict{decBlock, reason}
+		return verdict{decision: decBlock, reason: reason}
 	}
 	bot, verified := g.bots.check(r.Context(), r.UserAgent(), req.ip)
 	if verified {
-		return verdict{decAllow, "bot:" + bot}
+		return verdict{decision: decAllow, reason: "bot:" + bot}
 	}
 	if g.cfg.BrowserChecks {
 		if reason := fakeBrowser(r.Header, req.https); reason != "" {
-			return verdict{decBlock, reason}
+			return verdict{decision: decBlock, reason: reason}
 		}
 	}
 	for _, rule := range g.cfg.BypassCookies {
 		if c, err := r.Cookie(rule.Name); err == nil && (rule.Value == nil || rule.Value.MatchString(c.Value)) {
-			return verdict{decAllow, "cookie:" + rule.Name}
+			return verdict{decision: decAllow, reason: "cookie:" + rule.Name}
 		}
 	}
-	err := g.checkPass(req)
+	p, err := g.checkPass(req)
 	switch {
 	case err == nil:
-		return verdict{decAllow, "token"}
+		return verdict{decision: decAllow, reason: "token"}
 	case bot != "":
-		return verdict{decChallenge, "unverified-bot:" + bot}
-	default:
-		return verdict{decChallenge, err.Error()}
+		return verdict{decision: decChallenge, reason: "unverified-bot:" + bot}
 	}
+	v := verdict{decision: decChallenge, reason: err.Error()}
+	if (err == errIPChanged || err == errExpired) && g.now().Before(p.expires.Add(g.cfg.ReturningGrace)) {
+		v.lineage = p.lineage
+	}
+	return v
 }
 
 var errNoToken = errors.New("no-token")
 
-func (g *Gate) checkPass(req *request) error {
+func (g *Gate) checkPass(req *request) (pass, error) {
 	c, err := req.r.Cookie(g.cfg.CookieName)
 	if err != nil {
-		return errNoToken
+		return pass{}, errNoToken
 	}
 	return g.signer.checkPass(c.Value, req.key, g.now())
 }
@@ -232,7 +248,12 @@ func (g *Gate) deny(w http.ResponseWriter, req *request, v verdict) {
 	default:
 		mode = "resubmit"
 	}
-	token := g.signer.newChallenge(req.key, g.cfg.Difficulty, g.now())
+	now := g.now()
+	lineage, difficulty := noLineage, g.adaptive.difficulty(uaClass(req.r.UserAgent()))
+	if v.lineage != "" && g.redemptions.available(v.lineage, now) {
+		lineage, difficulty = v.lineage, g.cfg.Difficulty
+	}
+	token := g.signer.newChallenge(req.key, difficulty, lineage, now)
 	d := g.pages.data(language(req.r.Header.Get("Accept-Language")), mode, token)
 	if err := g.pages.render(w, http.StatusForbidden, d); err != nil && !errors.Is(err, context.Canceled) {
 		g.log.Debug("render", "err", err)
@@ -252,13 +273,13 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	req := g.newRequest(r, r.Method, r.URL.RequestURI())
 	if reason := g.geo.check(req.ip); reason != "" {
-		g.record(req, verdict{decBlock, reason})
+		g.record(req, verdict{decision: decBlock, reason: reason})
 		plain(w, http.StatusForbidden, "Forbidden")
 		return
 	}
 	if g.cfg.BrowserChecks {
 		if reason := fakeBrowser(r.Header, req.https); reason != "" {
-			g.record(req, verdict{decBlock, reason})
+			g.record(req, verdict{decision: decBlock, reason: reason})
 			plain(w, http.StatusForbidden, "Forbidden")
 			return
 		}
@@ -272,26 +293,44 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 	if err == nil && !g.replay.add(ch.seed, now) {
 		err = errReplay
 	}
+	returning := err == nil && ch.lineage != noLineage
+	if returning && !g.redemptions.take(ch.lineage, now) {
+		err = errReturningUsed
+	}
 	solveMS, _ := strconv.Atoi(r.PostForm.Get("ms"))
 	if err != nil {
 		g.metrics.inc("verify-fail", err.Error())
 		g.log.Info("verify-fail", g.attrs(req, err.Error())...)
-		plain(w, http.StatusForbidden, err.Error())
+		status := http.StatusForbidden
+		if err == errExpired || err == errReturningUsed {
+			status = http.StatusConflict // the page should fetch a fresh challenge
+		}
+		plain(w, status, err.Error())
 		return
 	}
 
+	class := uaClass(r.UserAgent())
+	lineage, kind := ch.lineage, "returning"
+	if !returning {
+		lineage, kind = newLineage(), "new"
+		g.adaptive.solved(class)
+	}
+	maxAge := g.cfg.PassTTL
+	if g.cfg.ReturningLimit > 0 {
+		maxAge += g.cfg.ReturningGrace
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     g.cfg.CookieName,
-		Value:    g.signer.newPass(req.key, now.Add(g.cfg.PassTTL)),
+		Value:    g.signer.newPass(req.key, lineage, now.Add(g.cfg.PassTTL)),
 		Path:     "/",
-		MaxAge:   int(g.cfg.PassTTL.Seconds()),
+		MaxAge:   int(maxAge.Seconds()),
 		HttpOnly: true,
 		Secure:   g.cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
 	noStore(w.Header())
-	g.metrics.inc("verify-ok", "")
-	g.log.Info("verify-ok", append(g.attrs(req, ""), "difficulty", ch.difficulty, "solve_ms", solveMS)...)
+	g.metrics.inc("verify-ok", kind)
+	g.log.Info("verify-ok", append(g.attrs(req, kind), "class", class, "difficulty", ch.difficulty, "solve_ms", solveMS)...)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -299,7 +338,7 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 // challenge page detect browsers that drop the cookie.
 func (g *Gate) serveCheck(w http.ResponseWriter, r *http.Request) {
 	noStore(w.Header())
-	if g.checkPass(g.newRequest(r, r.Method, r.URL.RequestURI())) != nil {
+	if _, err := g.checkPass(g.newRequest(r, r.Method, r.URL.RequestURI())); err != nil {
 		plain(w, http.StatusForbidden, "no valid pass")
 		return
 	}

@@ -40,7 +40,7 @@ func TestChallengeJSAgreesWithGo(t *testing.T) {
 	src.Close()
 
 	s := newSigner([]byte(strings.Repeat("k", 32)))
-	token := s.newChallenge("203.0.113.7/32", 16, time.Now())
+	token := s.newChallenge("203.0.113.7/32", 16, noLineage, time.Now())
 	seed := strings.Split(token, ".")[2]
 
 	out, err := exec.Command(node, "-e", jsHarness, src.Name(), seed[:21], "16").CombinedOutput()

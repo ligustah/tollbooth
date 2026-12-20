@@ -32,10 +32,21 @@ type Config struct {
 
 	Secret       []byte
 	SecretRandom bool
-	Difficulty   int
 	ChallengeTTL time.Duration
 	PassTTL      time.Duration
 	ReplayCap    int
+
+	// Difficulty is the base; MaxDifficulty caps adaptive escalation, and
+	// equal values turn escalation off.
+	Difficulty      int
+	MaxDifficulty   int
+	AdaptiveMinRate int
+	AdaptiveFactor  float64
+
+	// ReturningLimit is how many times per day one pass lineage may re-solve
+	// at base difficulty after an IP change or expiry; 0 turns this off.
+	ReturningLimit int
+	ReturningGrace time.Duration
 
 	CookieName   string
 	CookieSecure bool
@@ -91,23 +102,27 @@ func FromEnv() (*Config, error) {
 func Load(getenv func(string) string) (*Config, error) {
 	e := env{get: getenv}
 	c := &Config{
-		Listen:         e.str("TOLLBOOTH_LISTEN", ":8923"),
-		MetricsListen:  e.str("TOLLBOOTH_METRICS_LISTEN", ""),
-		PreserveHost:   e.bool("TOLLBOOTH_PRESERVE_HOST", true),
-		ClientIPHeader: e.str("TOLLBOOTH_CLIENT_IP_HEADER", ""),
-		IPv6Prefix:     e.int("TOLLBOOTH_IPV6_PREFIX", 64, 1, 128),
-		Difficulty:     e.int("TOLLBOOTH_DIFFICULTY", 16, 1, 30),
-		ChallengeTTL:   e.duration("TOLLBOOTH_CHALLENGE_TTL", 5*time.Minute),
-		PassTTL:        e.duration("TOLLBOOTH_PASS_TTL", 7*24*time.Hour),
-		ReplayCap:      e.int("TOLLBOOTH_REPLAY_CAP", 200_000, 1000, 100_000_000),
-		CookieName:     e.str("TOLLBOOTH_COOKIE_NAME", "tollbooth"),
-		CookieSecure:   e.bool("TOLLBOOTH_COOKIE_SECURE", true),
-		VerifyBots:     e.bool("TOLLBOOTH_VERIFY_BOTS", true),
-		BrowserChecks:  e.bool("TOLLBOOTH_BROWSER_CHECKS", true),
-		GeoIPDBs:       fields(e.str("TOLLBOOTH_GEOIP_DB", "")),
-		SiteName:       e.str("TOLLBOOTH_SITE_NAME", ""),
-		TemplatePath:   e.str("TOLLBOOTH_TEMPLATE", ""),
-		AssetsDir:      e.str("TOLLBOOTH_ASSETS_DIR", ""),
+		Listen:          e.str("TOLLBOOTH_LISTEN", ":8923"),
+		MetricsListen:   e.str("TOLLBOOTH_METRICS_LISTEN", ""),
+		PreserveHost:    e.bool("TOLLBOOTH_PRESERVE_HOST", true),
+		ClientIPHeader:  e.str("TOLLBOOTH_CLIENT_IP_HEADER", ""),
+		IPv6Prefix:      e.int("TOLLBOOTH_IPV6_PREFIX", 64, 1, 128),
+		Difficulty:      e.int("TOLLBOOTH_DIFFICULTY", 16, 1, 30),
+		AdaptiveMinRate: e.int("TOLLBOOTH_ADAPTIVE_MIN_RATE", 30, 1, 1_000_000),
+		AdaptiveFactor:  e.float("TOLLBOOTH_ADAPTIVE_FACTOR", 4, 1.5, 1000),
+		ReturningLimit:  e.int("TOLLBOOTH_RETURNING_LIMIT", 3, 0, 1000),
+		ReturningGrace:  e.duration("TOLLBOOTH_RETURNING_GRACE", 30*24*time.Hour),
+		ChallengeTTL:    e.duration("TOLLBOOTH_CHALLENGE_TTL", 5*time.Minute),
+		PassTTL:         e.duration("TOLLBOOTH_PASS_TTL", 7*24*time.Hour),
+		ReplayCap:       e.int("TOLLBOOTH_REPLAY_CAP", 200_000, 1000, 100_000_000),
+		CookieName:      e.str("TOLLBOOTH_COOKIE_NAME", "tollbooth"),
+		CookieSecure:    e.bool("TOLLBOOTH_COOKIE_SECURE", true),
+		VerifyBots:      e.bool("TOLLBOOTH_VERIFY_BOTS", true),
+		BrowserChecks:   e.bool("TOLLBOOTH_BROWSER_CHECKS", true),
+		GeoIPDBs:        fields(e.str("TOLLBOOTH_GEOIP_DB", "")),
+		SiteName:        e.str("TOLLBOOTH_SITE_NAME", ""),
+		TemplatePath:    e.str("TOLLBOOTH_TEMPLATE", ""),
+		AssetsDir:       e.str("TOLLBOOTH_ASSETS_DIR", ""),
 	}
 
 	if err := c.LogLevel.UnmarshalText([]byte(e.str("TOLLBOOTH_LOG_LEVEL", "info"))); err != nil {
@@ -189,7 +204,9 @@ func Load(getenv func(string) string) (*Config, error) {
 		e.fail("TOLLBOOTH_GEOIP_DB", errors.New("required for TOLLBOOTH_BLOCK_COUNTRIES and TOLLBOOTH_BLOCK_ASNS"))
 	}
 
-	if c.ChallengeTTL <= 0 || c.PassTTL <= 0 {
+	c.MaxDifficulty = e.int("TOLLBOOTH_MAX_DIFFICULTY", min(c.Difficulty+4, 30), c.Difficulty, 30)
+
+	if c.ChallengeTTL <= 0 || c.PassTTL <= 0 || c.ReturningGrace < 0 {
 		e.fail("TOLLBOOTH_*_TTL", errors.New("must be positive"))
 	}
 	if c.CookieName == "" || strings.ContainsAny(c.CookieName, " ;,=\t") {
@@ -245,6 +262,21 @@ func (e *env) int(key string, def, lo, hi int) int {
 		e.fail(key, err)
 	}
 	return n
+}
+
+func (e *env) float(key string, def, lo, hi float64) float64 {
+	v, ok := e.lookup(key)
+	if !ok {
+		return def
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err == nil && (f < lo || f > hi) {
+		err = fmt.Errorf("must be between %g and %g", lo, hi)
+	}
+	if err != nil {
+		e.fail(key, err)
+	}
+	return f
 }
 
 func (e *env) duration(key string, def time.Duration) time.Duration {

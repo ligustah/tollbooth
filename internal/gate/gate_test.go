@@ -94,12 +94,13 @@ func verify(g http.Handler, token, nonce string, opts ...reqOpt) *httptest.Respo
 	return do(g, http.MethodPost, Prefix+"verify", strings.NewReader(form.Encode()), opts...)
 }
 
-// pass solves a challenge as ip and returns the pass cookie.
-func pass(t *testing.T, g http.Handler, ip string) *http.Cookie {
+// solvePass solves a challenge as ip and returns the pass cookie.
+func solvePass(t *testing.T, g http.Handler, ip string, opts ...reqOpt) *http.Cookie {
 	t.Helper()
-	w := do(g, http.MethodGet, "/thread-1.html", nil, withIP(ip))
+	opts = append(opts, withIP(ip))
+	w := do(g, http.MethodGet, "/thread-1.html", nil, opts...)
 	token, nonce := solve(t, w.Body.String())
-	v := verify(g, token, nonce, withIP(ip))
+	v := verify(g, token, nonce, opts...)
 	if v.Code != http.StatusNoContent {
 		t.Fatalf("verify: %d %s", v.Code, v.Body)
 	}
@@ -121,8 +122,8 @@ func TestChallengeFlow(t *testing.T) {
 		t.Errorf("Cache-Control = %q", cc)
 	}
 
-	c := pass(t, g, "203.0.113.7")
-	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.MaxAge != 7*24*3600 {
+	c := solvePass(t, g, "203.0.113.7")
+	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.MaxAge != (7+30)*24*3600 {
 		t.Errorf("cookie attributes: %+v", c)
 	}
 
@@ -139,7 +140,7 @@ func TestChallengeFlow(t *testing.T) {
 
 func TestIPv6PrefixBinding(t *testing.T) {
 	g := newTestGate(t, nil)
-	c := pass(t, g, "2001:db8:1:2::1")
+	c := solvePass(t, g, "2001:db8:1:2::1")
 	if w := do(g, http.MethodGet, "/", nil, withCookie(c), withIP("2001:db8:1:2:abcd::9")); w.Code != http.StatusOK {
 		t.Errorf("same /64: %d", w.Code)
 	}
@@ -179,7 +180,7 @@ func TestVerifyRejects(t *testing.T) {
 
 func TestPassExpiry(t *testing.T) {
 	g := newTestGate(t, map[string]string{"TOLLBOOTH_PASS_TTL": "1h"})
-	c := pass(t, g, "203.0.113.7")
+	c := solvePass(t, g, "203.0.113.7")
 	g.now = func() time.Time { return time.Now().Add(61 * time.Minute) }
 	if w := do(g, http.MethodGet, "/", nil, withCookie(c)); w.Code != http.StatusForbidden {
 		t.Errorf("expired pass: %d", w.Code)

@@ -11,13 +11,29 @@ import (
 
 // metrics is a minimal Prometheus text-format counter set.
 type metrics struct {
-	mu       sync.RWMutex
-	counters map[[2]string]*atomic.Uint64
-	gauges   map[string]func() float64
+	mu        sync.RWMutex
+	counters  map[[2]string]*atomic.Uint64
+	gauges    map[string]func() float64
+	gaugeVecs map[string]labeledGauge
+}
+
+type labeledGauge struct {
+	label string
+	f     func() map[string]int
 }
 
 func newMetrics() *metrics {
-	return &metrics{counters: make(map[[2]string]*atomic.Uint64), gauges: make(map[string]func() float64)}
+	return &metrics{
+		counters:  make(map[[2]string]*atomic.Uint64),
+		gauges:    make(map[string]func() float64),
+		gaugeVecs: make(map[string]labeledGauge),
+	}
+}
+
+func (m *metrics) gaugeVec(name, label string, f func() map[string]int) {
+	m.mu.Lock()
+	m.gaugeVecs[name] = labeledGauge{label, f}
+	m.mu.Unlock()
 }
 
 // inc increments tollbooth_requests_total{decision, reason}.
@@ -73,5 +89,23 @@ func (m *metrics) write(w io.Writer) {
 	sort.Strings(names)
 	for _, n := range names {
 		fmt.Fprintf(w, "# TYPE %s gauge\n%s %g\n", n, n, m.gauges[n]())
+	}
+	names = names[:0]
+	for n := range m.gaugeVecs {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		v := m.gaugeVecs[n]
+		values := v.f()
+		keys := make([]string, 0, len(values))
+		for k := range values {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fmt.Fprintf(w, "# TYPE %s gauge\n", n)
+		for _, k := range keys {
+			fmt.Fprintf(w, "%s{%s=%q} %d\n", n, v.label, k, values[k])
+		}
 	}
 }

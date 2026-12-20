@@ -44,6 +44,46 @@ The challenge is stateless: it is an HMAC over the time, difficulty, a random
 seed and the client IP, and it is valid for 5 minutes. The only state is a
 bounded set of used seeds, which rejects replays.
 
+## Difficulty
+
+Difficulty is the number of leading zero bits the browser must find, so each
+step doubles the work. It adapts on its own:
+
+- **Per browser class.** Requests are bucketed by user agent into classes such
+  as `chrome-windows`, `chrome-android` and `safari-ios`. Every minute,
+  tollbooth compares a class's solves by first-time visitors with
+  `max(TOLLBOOTH_ADAPTIVE_MIN_RATE, TOLLBOOTH_ADAPTIVE_FACTOR × baseline)`. The
+  baseline is the class's usual solve rate, a moving average with a 6-hour half
+  life.
+  - Above that threshold, the class's difficulty goes up one step, to at most
+    `TOLLBOOTH_MAX_DIFFICULTY`.
+  - After 5 minutes below half of it, the difficulty comes down one step.
+  - The baseline only learns while the class is not escalated, and slowly, so
+    an attack can't teach it to accept the attack.
+  - A crawler that imitates one browser makes only that browser's new visitors
+    pay more.
+- **Returning visitors.** A pass that stopped working because the IP changed or
+  it expired still proves an earlier solve. Its holder gets the base difficulty,
+  even while their class is escalated. This works up to
+  `TOLLBOOTH_RETURNING_LIMIT` times a day per original pass, so one pass can't
+  be replayed from many IPs.
+  - The pass keeps the same ID across these re-solves.
+  - The cookie is kept for `TOLLBOOTH_RETURNING_GRACE` beyond the pass's own
+    expiry.
+
+Clients that never run JavaScript never solve, so they don't move the
+difficulty.
+
+Set `TOLLBOOTH_ADAPTIVE_MIN_RATE` above a class's normal peak of first-time
+visitors per minute. The default suits small sites. On a busy site, a low value
+keeps the busiest class escalated.
+
+To replay a Caddy JSON access log through the adaptive controller, run:
+
+```sh
+TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test ./internal/gate -run Backtest -v
+```
+
 ## Configuration
 
 | Variable | Default | |
@@ -54,7 +94,12 @@ bounded set of used seeds, which rejects replays.
 | `TOLLBOOTH_CLIENT_IP_HEADER` | – | Header set by the trusted front proxy, e.g. `X-Real-IP`; for `X-Forwarded-For` the rightmost entry is used. Also enables trust in `X-Forwarded-Proto`/`-Host`. Empty: the TCP peer. |
 | `TOLLBOOTH_IPV6_PREFIX` | `64` | IPv6 passes are bound to this prefix length. |
 | `TOLLBOOTH_SECRET` / `TOLLBOOTH_SECRET_FILE` | random | At least 32 characters. Without one, passes do not survive a restart. |
-| `TOLLBOOTH_DIFFICULTY` | `16` | Leading zero bits, 1–30. Each step doubles the work. |
+| `TOLLBOOTH_DIFFICULTY` | `16` | Base difficulty in leading zero bits, 1–30. Each step doubles the work. |
+| `TOLLBOOTH_MAX_DIFFICULTY` | base + 4 | Ceiling for adaptive escalation; set it equal to the base to turn escalation off. |
+| `TOLLBOOTH_ADAPTIVE_MIN_RATE` | `30` | First-time solves per minute in one class below which the class never escalates. |
+| `TOLLBOOTH_ADAPTIVE_FACTOR` | `4` | Escalate when a class solves this many times its baseline. |
+| `TOLLBOOTH_RETURNING_LIMIT` | `3` | Base-difficulty re-solves per day for a returning visitor's pass; `0` turns this off. |
+| `TOLLBOOTH_RETURNING_GRACE` | `720h` | How long after expiry a pass still counts as a returning visitor's. |
 | `TOLLBOOTH_CHALLENGE_TTL` | `5m` | |
 | `TOLLBOOTH_PASS_TTL` | `168h` | |
 | `TOLLBOOTH_REPLAY_CAP` | `200000` | Maximum number of used seeds remembered per 6-minute window. |
@@ -110,8 +155,10 @@ The logs are JSON on stdout, one line per decision (`challenge`, `block`,
 `allow` for bots, `verify-ok` with `solve_ms`, `verify-fail` with a reason),
 with the IP, method, host, URI and user agent.
 
-The metrics are `tollbooth_requests_total{decision,reason}` and
-`tollbooth_replay_entries`.
+The metrics are `tollbooth_requests_total{decision,reason}`,
+`tollbooth_difficulty{class}` and `tollbooth_replay_entries`. Successful
+verifications are counted under the reasons `new` and `returning`. When a
+class's difficulty changes, a `difficulty` line is logged.
 
 ## Caddy (forward-auth)
 

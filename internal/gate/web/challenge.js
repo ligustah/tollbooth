@@ -148,9 +148,9 @@
       stopWorkers();
       if (bar) bar.style.width = "100%";
       var body = "t=" + encodeURIComponent(token) + "&n=" + nonce + "&ms=" + (Date.now() - t0);
-      request("POST", data("verify"), body, function (code, text) {
+      request("POST", data("verify"), body, function (code) {
         if (code === 204) return verified();
-        if (text === "expired" && mayReload()) return reload();
+        if (code === 409 && mayReload()) return reload();
         fail();
       });
     }
