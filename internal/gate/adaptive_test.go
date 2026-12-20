@@ -140,6 +140,8 @@ func TestFingerprint(t *testing.T) {
 	}
 }
 
+func containsNotice(page string) bool { return strings.Contains(page, `class="tb-notice"`) }
+
 func difficultyOf(t *testing.T, page string) string {
 	t.Helper()
 	m := challengeAttr.FindStringSubmatch(page)
@@ -160,10 +162,10 @@ func TestReturningVisitor(t *testing.T) {
 	if d := difficultyOf(t, page); d != "12" {
 		t.Fatalf("escalated first visit: difficulty %s, want 12", d)
 	}
-	if !strings.Contains(page, `class="tb-notice"`) {
+	if !containsNotice(page) {
 		t.Error("escalated page lacks the notice")
 	}
-	if strings.Contains(do(g, http.MethodGet, "/", nil).Body.String(), `class="tb-notice"`) {
+	if containsNotice(do(g, http.MethodGet, "/", nil).Body.String()) {
 		t.Error("base page shows the notice")
 	}
 	c := solvePass(t, g, "203.0.113.7", ua)

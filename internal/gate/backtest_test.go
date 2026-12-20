@@ -10,14 +10,15 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestBacktest replays a Caddy JSON access log through the adaptive
-// controller, assuming every gated client solves its challenge. It runs only
+// TestBacktest replays a Caddy JSON access log through the gate's pricing,
+// assuming every client that is not blocked solves its challenge. It runs only
 // when TOLLBOOTH_BACKTEST_LOG names the log file.
 func TestBacktest(t *testing.T) {
 	path := os.Getenv("TOLLBOOTH_BACKTEST_LOG")
@@ -25,12 +26,13 @@ func TestBacktest(t *testing.T) {
 		t.Skip("TOLLBOOTH_BACKTEST_LOG not set")
 	}
 	reqs := loadCaddyLog(t, path)
-	for _, p := range []struct {
-		minRate int
-		factor  float64
-	}{{30, 4}, {10, 4}, {60, 4}} {
-		t.Run(fmt.Sprintf("minRate=%d,factor=%g", p.minRate, p.factor), func(t *testing.T) {
-			backtest(t, reqs, 16, 28, p.minRate, p.factor)
+	for _, p := range []backtestParams{
+		{base: 16, max: 28, minRate: 30, factor: 4, suspicion: 0},
+		{base: 16, max: 28, minRate: 30, factor: 4, suspicion: 4},
+		{base: 16, max: 28, minRate: 10, factor: 4, suspicion: 4},
+	} {
+		t.Run(fmt.Sprintf("minRate=%d,suspicion=%d", p.minRate, p.suspicion), func(t *testing.T) {
+			backtest(t, reqs, p)
 		})
 	}
 }
@@ -107,8 +109,22 @@ func loadCaddyLog(t *testing.T, path string) []logReq {
 	return out
 }
 
-func backtest(t *testing.T, reqs []logReq, base, maxD, minRate int, factor float64) {
-	a := newAdaptive(base, maxD, minRate, factor, slog.New(slog.DiscardHandler))
+type backtestParams struct {
+	base, max, minRate, suspicion int
+	factor                        float64
+}
+
+// Solve rates in hashes per second: a desktop browser with 8 workers, a
+// phone as measured on a mid-2020s Android, one server core running the
+// page's JavaScript.
+const (
+	desktopRate = 28e6
+	phoneRate   = 7e6
+	coreRate    = 3.5e6
+)
+
+func backtest(t *testing.T, reqs []logReq, p backtestParams) {
+	a := newAdaptive(p.base, p.max, p.minRate, p.factor, slog.New(slog.DiscardHandler))
 
 	browserLike := map[string]bool{}
 	for _, r := range reqs {
@@ -117,103 +133,86 @@ func backtest(t *testing.T, reqs []logReq, base, maxD, minRate int, factor float
 		}
 	}
 
-	type solve struct {
-		class   string
-		fp      string
-		d       int
-		browser bool
+	type group struct {
+		ips, blocked, suspicious, elevated int
+		waits                              []float64
+		coreSeconds                        float64
 	}
-	var solves []solve
-	passes := map[string]bool{}
-	gated := 0
-	start := reqs[0].ts.Truncate(time.Minute)
-	next := start.Add(time.Minute)
-	prev := map[string]int{}
-	var transitions []string
-
+	groups := map[bool]*group{false: {}, true: {}}
+	slowPrints := map[string]int{}
+	seen := map[string]bool{}
+	next := reqs[0].ts.Truncate(time.Minute).Add(time.Minute)
 	for _, r := range reqs {
 		for !r.ts.Before(next) {
 			a.tick()
-			for c, d := range a.levels() {
-				if d != max(prev[c], base) {
-					transitions = append(transitions, fmt.Sprintf("%s  %-16s %d -> %d", next.UTC().Format("15:04"), c, max(prev[c], base), d))
-				}
-				prev[c] = d
-			}
 			next = next.Add(time.Minute)
 		}
-		if bypassed(r.uri) || r.status == 403 || r.status == 429 {
-			continue
-		}
-		gated++
 		key := ipKey(r.ip, 64)
-		if passes[key] {
+		if bypassed(r.uri) || r.status == 403 || r.status == 429 || seen[key] {
 			continue
 		}
-		passes[key] = true
+		seen[key] = true
+		g := groups[browserLike[key]]
+		g.ips++
+		if fakeBrowser(r.header, true) != "" {
+			g.blocked++
+			continue
+		}
 		class, fp := uaClass(r.ua), fingerprint(r.header, r.proto)
-		solves = append(solves, solve{class, fp, a.difficulty(class, fp), browserLike[key]})
+		signals := suspicion(r.header, r.proto, true, r.ts)
+		d := min(a.difficulty(class, fp)+len(signals)*p.suspicion, p.max)
 		a.solved(class, bucketID(fp))
-	}
-
-	type tally struct {
-		n, elevated, maxD int
-		work              float64
-	}
-	byGroup := map[string]*tally{}
-	byClass := map[string]*tally{}
-	byPrint := map[string]*tally{}
-	for _, s := range solves {
-		if s.browser {
-			if byPrint[s.fp] == nil {
-				byPrint[s.fp] = &tally{}
-			}
-			byPrint[s.fp].n++
-			byPrint[s.fp].work += math.Pow(2, float64(s.d-base))
+		if len(signals) > 0 {
+			g.suspicious++
 		}
-		g := "crawler (no css/js fetches)"
-		if s.browser {
-			g = "browser (fetched css/js)"
+		if d > p.base {
+			g.elevated++
 		}
-		for _, mk := range []struct {
-			m map[string]*tally
-			k string
-		}{{byGroup, g}, {byClass, s.class + map[bool]string{true: " (browser)", false: ""}[s.browser]}} {
-			m, k := mk.m, mk.k
-			if m[k] == nil {
-				m[k] = &tally{}
-			}
-			m[k].n++
-			m[k].work += math.Pow(2, float64(s.d-base))
-			m[k].maxD = max(m[k].maxD, s.d)
-			if s.d > base {
-				m[k].elevated++
-			}
+		hashes := math.Pow(2, float64(d))
+		rate := desktopRate
+		if strings.HasSuffix(class, "-android") || strings.HasSuffix(class, "-ios") {
+			rate = phoneRate
+		}
+		g.waits = append(g.waits, hashes/rate)
+		g.coreSeconds += hashes / coreRate
+		if browserLike[key] && hashes/rate > 1 {
+			slowPrints[fmt.Sprintf("d=%d %s %v", d, fp, signals)]++
 		}
 	}
 
-	t.Logf("fingerprints tracked at end: %d, escalated: %v", len(a.prints), a.escalatedPrints())
-	t.Logf("log span %s, %d requests, %d gated, %d solves (new IPs)", reqs[len(reqs)-1].ts.Sub(reqs[0].ts).Round(time.Minute), len(reqs), gated, len(solves))
-	for _, k := range sortedKeys(byGroup) {
-		v := byGroup[k]
-		t.Logf("  %-32s %6d solves, %5.1f%% at elevated difficulty, avg work %.1fx base, max %d", k, v.n, 100*float64(v.elevated)/float64(v.n), v.work/float64(v.n), v.maxD)
-	}
-	t.Logf("by class:")
-	for _, k := range sortedKeys(byClass) {
-		v := byClass[k]
-		t.Logf("  %-26s %6d solves, %5.1f%% elevated, avg work %.1fx, max %d", k, v.n, 100*float64(v.elevated)/float64(v.n), v.work/float64(v.n), v.maxD)
-	}
-	t.Logf("fingerprints of browser solves:")
-	for _, k := range sortedKeys(byPrint) {
-		t.Logf("  %4d solves, avg work %7.1fx  %s", byPrint[k].n, byPrint[k].work/float64(byPrint[k].n), k)
-	}
-	t.Logf("class difficulty changes (%d):", len(transitions))
-	for i, tr := range transitions {
-		if i == 40 {
-			t.Logf("  … %d more", len(transitions)-40)
-			break
+	t.Logf("log span %s, %d requests", reqs[len(reqs)-1].ts.Sub(reqs[0].ts).Round(time.Minute), len(reqs))
+	for _, browser := range []bool{false, true} {
+		g := groups[browser]
+		name := map[bool]string{false: "crawler (no css/js)", true: "browser (loaded css/js)"}[browser]
+		solved := len(g.waits)
+		pct := func(n int) float64 { return 100 * float64(n) / float64(max(solved, 1)) }
+		t.Logf("%s: %d IPs, %d blocked, %d solved; %.0f%% suspicious, %.0f%% elevated; %.0f JS core-seconds in total",
+			name, g.ips, g.blocked, solved, pct(g.suspicious), pct(g.elevated), g.coreSeconds)
+		if solved == 0 {
+			continue
 		}
-		t.Logf("  %s", tr)
+		slices.Sort(g.waits)
+		buckets := []struct {
+			label string
+			upTo  float64
+		}{{"< 0.5 s", 0.5}, {"0.5-2 s", 2}, {"2-10 s", 10}, {"10-60 s", 60}, {"> 1 min", math.Inf(1)}}
+		var line []string
+		from := 0.0
+		for _, b := range buckets {
+			n := 0
+			for _, w := range g.waits {
+				if w >= from && w < b.upTo {
+					n++
+				}
+			}
+			line = append(line, fmt.Sprintf("%s %.0f%%", b.label, pct(n)))
+			from = b.upTo
+		}
+		t.Logf("  expected wait: median %.2f s, p90 %.1f s, max %.0f s | %s", g.waits[solved/2], g.waits[solved*9/10], g.waits[solved-1], strings.Join(line, ", "))
+	}
+	t.Logf("browser solves expected to take over 1 s:")
+	for _, k := range sortedKeys(slowPrints) {
+		t.Logf("  %3d  %s", slowPrints[k], k)
 	}
 }
 

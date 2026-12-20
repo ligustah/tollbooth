@@ -46,6 +46,9 @@ type Config struct {
 	MaxDifficulty   int
 	AdaptiveMinRate int
 	AdaptiveFactor  float64
+	// SuspicionBits is added to the difficulty, up to MaxDifficulty, for each
+	// header signal that real browsers rarely send; 0 turns this off.
+	SuspicionBits int
 
 	// ReturningLimit is how many times per day one pass lineage may re-solve
 	// at base difficulty after an IP change or expiry; 0 turns this off.
@@ -115,6 +118,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		Difficulty:        e.int("TOLLBOOTH_DIFFICULTY", 16, 1, 30),
 		AdaptiveMinRate:   e.int("TOLLBOOTH_ADAPTIVE_MIN_RATE", 30, 1, 1_000_000),
 		AdaptiveFactor:    e.float("TOLLBOOTH_ADAPTIVE_FACTOR", 4, 1.5, 1000),
+		SuspicionBits:     e.int("TOLLBOOTH_SUSPICION_BITS", 4, 0, 30),
 		ReturningLimit:    e.int("TOLLBOOTH_RETURNING_LIMIT", 3, 0, 1000),
 		ReturningGrace:    e.duration("TOLLBOOTH_RETURNING_GRACE", 30*24*time.Hour),
 		ChallengeTTL:      e.duration("TOLLBOOTH_CHALLENGE_TTL", 30*time.Minute),

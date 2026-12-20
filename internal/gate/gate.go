@@ -251,29 +251,30 @@ func (g *Gate) serveAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gate) deny(w http.ResponseWriter, req *request, v verdict) {
-	g.record(req, v)
-	if v.decision == decBlock {
+	if v.decision == decBlock || req.method == http.MethodOptions {
+		g.record(req, v)
 		plain(w, http.StatusForbidden, "Forbidden")
 		return
 	}
 	mode := "challenge"
-	switch req.method {
-	case http.MethodGet, http.MethodHead:
-	case http.MethodOptions:
-		plain(w, http.StatusForbidden, "Forbidden")
-		return
-	default:
+	if req.method != http.MethodGet && req.method != http.MethodHead {
 		mode = "resubmit"
 	}
 	now := g.now()
 	class, fp := uaClass(req.r.UserAgent()), g.fingerprint(req)
-	lineage, difficulty := noLineage, g.adaptive.difficulty(class, fp)
-	if v.lineage != "" && g.redemptions.available(v.lineage, now) {
-		lineage, difficulty = v.lineage, g.cfg.Difficulty
+	attack := g.adaptive.difficulty(class, fp)
+	var signals []string
+	if g.cfg.SuspicionBits > 0 {
+		signals = suspicion(req.r.Header, req.proto, req.https, now)
 	}
+	lineage, difficulty := noLineage, min(attack+len(signals)*g.cfg.SuspicionBits, g.cfg.MaxDifficulty)
+	if v.lineage != "" && g.redemptions.available(v.lineage, now) {
+		lineage, difficulty, signals = v.lineage, g.cfg.Difficulty, nil
+	}
+	g.record(req, v, "difficulty", difficulty, "suspicion", strings.Join(signals, ","))
 	token := g.signer.newChallenge(req.key, difficulty, lineage, class, bucketID(fp), now)
 	d := g.pages.data(language(req.r.Header.Get("Accept-Language")), mode, token)
-	d.UnderAttack = difficulty > g.cfg.Difficulty
+	d.UnderAttack = lineage == noLineage && attack > g.cfg.Difficulty
 	if err := g.pages.render(w, http.StatusForbidden, d); err != nil && !errors.Is(err, context.Canceled) {
 		g.log.Debug("render", "err", err)
 	}
@@ -363,14 +364,14 @@ func (g *Gate) serveCheck(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (g *Gate) record(req *request, v verdict) {
+func (g *Gate) record(req *request, v verdict, extra ...any) {
 	g.metrics.inc(v.decision, metricReason(v.reason))
 	level := slog.LevelInfo
 	if v.decision == decAllow && !strings.HasPrefix(v.reason, "bot:") {
 		level = slog.LevelDebug
 	}
 	if g.log.Enabled(req.r.Context(), level) {
-		g.log.Log(req.r.Context(), level, v.decision, g.attrs(req, v.reason)...)
+		g.log.Log(req.r.Context(), level, v.decision, append(g.attrs(req, v.reason), extra...)...)
 	}
 }
 

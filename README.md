@@ -71,7 +71,19 @@ step doubles the work. It adapts on its own:
   - Solves in an escalated fingerprint do not count for the class. A crawler
     with a stable fingerprint therefore pays alone. One that varies its headers
     spreads over many fingerprints, and then its whole class pays.
-- **Under attack.** While a client's difficulty is above the base, the page
+- **Suspicious headers.** Over HTTPS, a client claiming to be Chrome, Firefox
+  or Safari pays `TOLLBOOTH_SUSPICION_BITS` extra for each of these signals,
+  from its first request:
+  - it doesn't accept Brotli (`br`) compression;
+  - it uses HTTP/1.1 (needs the client's HTTP version; see
+    `TOLLBOOTH_CLIENT_PROTO_HEADER`);
+  - it claims a Chrome version more than about nine months old, estimated
+    from the clock;
+  - it sends `Sec-CH-UA` without `Sec-CH-UA-Mobile` or `Sec-CH-UA-Platform`.
+
+  Proxies and old systems can cause these too, so they only raise the price,
+  never block. The `challenge` log line lists them under `suspicion`.
+- **Under attack.** While a client's adaptive difficulty is above the base, the page
   says the site is under heavy automated traffic. After a second, it shows the
   expected time on that device.
 - **Returning visitors.** A pass that stopped working because the IP changed or
@@ -104,7 +116,8 @@ is measured; the phone columns are estimates.
 | 26 | 67 M | 2.4 s | 11 s | 35 s | 19 s |
 | 28 | 268 M | 10 s | 45 s | 2 min | 77 s |
 
-To replay a Caddy JSON access log through the adaptive controller, run:
+To replay a Caddy JSON access log through the gate's pricing and see the
+expected waits, run:
 
 ```sh
 TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test ./internal/gate -run Backtest -v
@@ -125,6 +138,7 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_MAX_DIFFICULTY` | base + 12, at most 30 | Ceiling for adaptive escalation; set it equal to the base to turn escalation off. |
 | `TOLLBOOTH_ADAPTIVE_MIN_RATE` | `30` | First-time solves per minute in one bucket below which it never escalates. |
 | `TOLLBOOTH_ADAPTIVE_FACTOR` | `4` | Escalate when a bucket solves this many times its baseline. |
+| `TOLLBOOTH_SUSPICION_BITS` | `4` | Extra difficulty per suspicious header signal, up to `TOLLBOOTH_MAX_DIFFICULTY`; `0` turns this off. |
 | `TOLLBOOTH_RETURNING_LIMIT` | `3` | Base-difficulty re-solves per day for a returning visitor's pass; `0` turns this off. |
 | `TOLLBOOTH_RETURNING_GRACE` | `720h` | How long after expiry a pass still counts as a returning visitor's. |
 | `TOLLBOOTH_CHALLENGE_TTL` | `30m` | Long enough for a slow phone at the ceiling. |
