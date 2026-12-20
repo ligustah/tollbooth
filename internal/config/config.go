@@ -1,0 +1,293 @@
+// Package config loads tollbooth's configuration from environment variables.
+package config
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the complete runtime configuration.
+type Config struct {
+	Listen        string
+	MetricsListen string
+	LogLevel      slog.Level
+
+	// Upstream is the proxied origin; nil means forward-auth only.
+	Upstream     *url.URL
+	PreserveHost bool
+
+	// ClientIPHeader names the header carrying the client IP set by a trusted
+	// front proxy. Empty means the TCP peer address is the client.
+	ClientIPHeader string
+	IPv6Prefix     int
+
+	Secret       []byte
+	SecretRandom bool
+	Difficulty   int
+	ChallengeTTL time.Duration
+	PassTTL      time.Duration
+	ReplayCap    int
+
+	CookieName   string
+	CookieSecure bool
+
+	BypassPath    *regexp.Regexp
+	BypassCookies []CookieRule
+
+	Bots       []BotRule
+	VerifyBots bool
+
+	BrowserChecks bool
+
+	GeoIPDBs       []string
+	BlockCountries []string
+	BlockASNs      []uint32
+	BlockCIDRs     []netip.Prefix
+
+	SiteName     string
+	TemplatePath string
+	AssetsDir    string
+}
+
+// CookieRule lets a request through when cookie Name is present and, if
+// Value is set, its value matches Value.
+type CookieRule struct {
+	Name  string
+	Value *regexp.Regexp
+}
+
+// BotRule lets a request through when its User-Agent contains Match. When
+// Domains is non-empty and bot verification is on, the client IP must also
+// reverse-resolve to one of Domains and forward-resolve back to the IP.
+type BotRule struct {
+	Match   string
+	Domains []string
+}
+
+// DefaultBots is the bot list used when TOLLBOOTH_BOTS is unset.
+const DefaultBots = "Googlebot=googlebot.com|google.com|googleusercontent.com, " +
+	"Google-InspectionTool=googlebot.com|google.com, " +
+	"bingbot=search.msn.com, " +
+	"Applebot=applebot.apple.com, " +
+	"YandexBot=yandex.ru|yandex.net|yandex.com, " +
+	"DuckDuckBot, Discordbot, TelegramBot, Twitterbot, Slackbot, " +
+	"facebookexternalhit, WhatsApp, LinkedInBot"
+
+// FromEnv reads the configuration from the process environment.
+func FromEnv() (*Config, error) {
+	return Load(os.Getenv)
+}
+
+// Load reads the configuration through getenv.
+func Load(getenv func(string) string) (*Config, error) {
+	e := env{get: getenv}
+	c := &Config{
+		Listen:         e.str("TOLLBOOTH_LISTEN", ":8923"),
+		MetricsListen:  e.str("TOLLBOOTH_METRICS_LISTEN", ""),
+		PreserveHost:   e.bool("TOLLBOOTH_PRESERVE_HOST", true),
+		ClientIPHeader: e.str("TOLLBOOTH_CLIENT_IP_HEADER", ""),
+		IPv6Prefix:     e.int("TOLLBOOTH_IPV6_PREFIX", 64, 1, 128),
+		Difficulty:     e.int("TOLLBOOTH_DIFFICULTY", 16, 1, 30),
+		ChallengeTTL:   e.duration("TOLLBOOTH_CHALLENGE_TTL", 5*time.Minute),
+		PassTTL:        e.duration("TOLLBOOTH_PASS_TTL", 7*24*time.Hour),
+		ReplayCap:      e.int("TOLLBOOTH_REPLAY_CAP", 200_000, 1000, 100_000_000),
+		CookieName:     e.str("TOLLBOOTH_COOKIE_NAME", "tollbooth"),
+		CookieSecure:   e.bool("TOLLBOOTH_COOKIE_SECURE", true),
+		VerifyBots:     e.bool("TOLLBOOTH_VERIFY_BOTS", true),
+		BrowserChecks:  e.bool("TOLLBOOTH_BROWSER_CHECKS", true),
+		GeoIPDBs:       fields(e.str("TOLLBOOTH_GEOIP_DB", "")),
+		SiteName:       e.str("TOLLBOOTH_SITE_NAME", ""),
+		TemplatePath:   e.str("TOLLBOOTH_TEMPLATE", ""),
+		AssetsDir:      e.str("TOLLBOOTH_ASSETS_DIR", ""),
+	}
+
+	if err := c.LogLevel.UnmarshalText([]byte(e.str("TOLLBOOTH_LOG_LEVEL", "info"))); err != nil {
+		e.fail("TOLLBOOTH_LOG_LEVEL", err)
+	}
+
+	if u := e.str("TOLLBOOTH_UPSTREAM", ""); u != "" {
+		parsed, err := url.Parse(u)
+		if err == nil && (parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "") {
+			err = errors.New("must be an absolute http(s) URL")
+		}
+		if err != nil {
+			e.fail("TOLLBOOTH_UPSTREAM", err)
+		}
+		c.Upstream = parsed
+	}
+
+	c.Secret, c.SecretRandom = e.secret()
+
+	if p := e.str("TOLLBOOTH_BYPASS_PATH", ""); p != "" {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			e.fail("TOLLBOOTH_BYPASS_PATH", err)
+		}
+		c.BypassPath = re
+	}
+
+	for _, f := range fields(e.str("TOLLBOOTH_BYPASS_COOKIES", "")) {
+		name, pattern, hasPattern := strings.Cut(f, "=")
+		rule := CookieRule{Name: name}
+		if hasPattern {
+			re, err := regexp.Compile(pattern)
+			if err != nil {
+				e.fail("TOLLBOOTH_BYPASS_COOKIES", err)
+			}
+			rule.Value = re
+		}
+		c.BypassCookies = append(c.BypassCookies, rule)
+	}
+
+	bots := DefaultBots
+	if v, ok := e.lookup("TOLLBOOTH_BOTS"); ok {
+		bots = v
+	}
+	for _, f := range list(bots) {
+		match, domains, _ := strings.Cut(f, "=")
+		rule := BotRule{Match: match}
+		for d := range strings.SplitSeq(domains, "|") {
+			if d = strings.Trim(strings.TrimSpace(d), "."); d != "" {
+				rule.Domains = append(rule.Domains, strings.ToLower(d))
+			}
+		}
+		c.Bots = append(c.Bots, rule)
+	}
+
+	for _, cc := range list(e.str("TOLLBOOTH_BLOCK_COUNTRIES", "")) {
+		c.BlockCountries = append(c.BlockCountries, strings.ToUpper(cc))
+	}
+	for _, a := range list(e.str("TOLLBOOTH_BLOCK_ASNS", "")) {
+		n, err := strconv.ParseUint(strings.TrimPrefix(strings.ToUpper(a), "AS"), 10, 32)
+		if err != nil {
+			e.fail("TOLLBOOTH_BLOCK_ASNS", err)
+		}
+		c.BlockASNs = append(c.BlockASNs, uint32(n))
+	}
+	for _, p := range list(e.str("TOLLBOOTH_BLOCK_CIDRS", "")) {
+		prefix, err := netip.ParsePrefix(p)
+		if err != nil {
+			addr, aerr := netip.ParseAddr(p)
+			if aerr != nil {
+				e.fail("TOLLBOOTH_BLOCK_CIDRS", err)
+				continue
+			}
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		c.BlockCIDRs = append(c.BlockCIDRs, prefix.Masked())
+	}
+	if (len(c.BlockCountries) > 0 || len(c.BlockASNs) > 0) && len(c.GeoIPDBs) == 0 {
+		e.fail("TOLLBOOTH_GEOIP_DB", errors.New("required for TOLLBOOTH_BLOCK_COUNTRIES and TOLLBOOTH_BLOCK_ASNS"))
+	}
+
+	if c.ChallengeTTL <= 0 || c.PassTTL <= 0 {
+		e.fail("TOLLBOOTH_*_TTL", errors.New("must be positive"))
+	}
+	if c.CookieName == "" || strings.ContainsAny(c.CookieName, " ;,=\t") {
+		e.fail("TOLLBOOTH_COOKIE_NAME", errors.New("invalid cookie name"))
+	}
+
+	return c, errors.Join(e.errs...)
+}
+
+type env struct {
+	get  func(string) string
+	errs []error
+}
+
+func (e *env) lookup(key string) (string, bool) {
+	v := strings.TrimSpace(e.get(key))
+	return v, v != ""
+}
+
+func (e *env) fail(key string, err error) {
+	e.errs = append(e.errs, fmt.Errorf("%s: %w", key, err))
+}
+
+func (e *env) str(key, def string) string {
+	if v, ok := e.lookup(key); ok {
+		return v
+	}
+	return def
+}
+
+func (e *env) bool(key string, def bool) bool {
+	v, ok := e.lookup(key)
+	if !ok {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		e.fail(key, err)
+	}
+	return b
+}
+
+func (e *env) int(key string, def, lo, hi int) int {
+	v, ok := e.lookup(key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err == nil && (n < lo || n > hi) {
+		err = fmt.Errorf("must be between %d and %d", lo, hi)
+	}
+	if err != nil {
+		e.fail(key, err)
+	}
+	return n
+}
+
+func (e *env) duration(key string, def time.Duration) time.Duration {
+	v, ok := e.lookup(key)
+	if !ok {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		e.fail(key, err)
+	}
+	return d
+}
+
+func (e *env) secret() ([]byte, bool) {
+	s, ok := e.lookup("TOLLBOOTH_SECRET")
+	if path, fok := e.lookup("TOLLBOOTH_SECRET_FILE"); fok {
+		if ok {
+			e.fail("TOLLBOOTH_SECRET_FILE", errors.New("set either TOLLBOOTH_SECRET or TOLLBOOTH_SECRET_FILE"))
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			e.fail("TOLLBOOTH_SECRET_FILE", err)
+		}
+		s, ok = strings.TrimSpace(string(b)), true
+	}
+	if !ok {
+		b := make([]byte, 32)
+		rand.Read(b)
+		return b, true
+	}
+	if len(s) < 32 {
+		e.fail("TOLLBOOTH_SECRET", errors.New("must be at least 32 characters"))
+	}
+	return []byte(s), false
+}
+
+// list splits on commas and whitespace.
+func list(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
+}
+
+// fields splits on whitespace only, for values that may contain commas.
+func fields(s string) []string {
+	return strings.Fields(s)
+}

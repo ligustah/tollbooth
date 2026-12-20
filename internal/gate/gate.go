@@ -1,0 +1,351 @@
+// Package gate decides which requests may reach the upstream and serves the
+// proof-of-work challenge to the rest.
+package gate
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ligustah/tollbooth/internal/config"
+)
+
+// Prefix is the path namespace of tollbooth's own endpoints. The front proxy
+// must route it to tollbooth without gating it.
+const Prefix = "/.tollbooth/"
+
+// Decisions.
+const (
+	decAllow     = "allow"
+	decBlock     = "block"
+	decChallenge = "challenge"
+)
+
+// Gate is an http.Handler. Paths under Prefix are tollbooth's own endpoints,
+// including the forward-auth endpoint Prefix+"auth"; other requests are
+// gated and, if allowed, passed to the upstream handler.
+type Gate struct {
+	cfg      *config.Config
+	log      *slog.Logger
+	upstream http.Handler
+	signer   *signer
+	replay   *replaySet
+	bots     *botVerifier
+	geo      *geoBlocker
+	pages    *pages
+	metrics  *metrics
+	assets   http.Handler
+	now      func() time.Time
+}
+
+// New builds a Gate. upstream may be nil for forward-auth-only use, in which
+// case gated paths answer 404.
+func New(cfg *config.Config, log *slog.Logger, upstream http.Handler) (*Gate, error) {
+	geo, err := newGeoBlocker(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pages, err := newPages(cfg.SiteName, cfg.TemplatePath)
+	if err != nil {
+		geo.close()
+		return nil, err
+	}
+	g := &Gate{
+		cfg:      cfg,
+		log:      log,
+		upstream: upstream,
+		signer:   newSigner(cfg.Secret),
+		replay:   newReplaySet(cfg.ChallengeTTL+time.Minute, cfg.ReplayCap),
+		bots:     newBotVerifier(cfg.Bots, cfg.VerifyBots),
+		geo:      geo,
+		pages:    pages,
+		metrics:  newMetrics(),
+		now:      time.Now,
+	}
+	g.metrics.gauge("tollbooth_replay_entries", func() float64 { return float64(g.replay.size()) })
+	if cfg.AssetsDir != "" {
+		files := http.FileServer(http.Dir(cfg.AssetsDir))
+		g.assets = http.StripPrefix(Prefix+"assets", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/") {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			files.ServeHTTP(w, r)
+		}))
+	}
+	return g, nil
+}
+
+// Close releases the GeoIP databases.
+func (g *Gate) Close() { g.geo.close() }
+
+// Metrics serves Prometheus metrics.
+func (g *Gate) Metrics() http.Handler { return g.metrics }
+
+// request is the view of a request the gate decides on. In forward-auth mode
+// method and uri describe the original request, not the auth subrequest.
+type request struct {
+	r      *http.Request
+	method string
+	uri    string
+	ip     netip.Addr
+	key    string
+	https  bool
+}
+
+func (g *Gate) newRequest(r *http.Request, method, uri string) *request {
+	ip := ClientIP(r, g.cfg.ClientIPHeader)
+	https := r.TLS != nil || g.cfg.ClientIPHeader != "" && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return &request{r: r, method: method, uri: uri, ip: ip, key: ipKey(ip, g.cfg.IPv6Prefix), https: https}
+}
+
+type verdict struct {
+	decision string
+	reason   string
+}
+
+func (g *Gate) evaluate(req *request) verdict {
+	r := req.r
+	if g.cfg.BypassPath != nil && g.cfg.BypassPath.MatchString(req.uri) {
+		return verdict{decAllow, "path"}
+	}
+	if reason := g.geo.check(req.ip); reason != "" {
+		return verdict{decBlock, reason}
+	}
+	bot, verified := g.bots.check(r.Context(), r.UserAgent(), req.ip)
+	if verified {
+		return verdict{decAllow, "bot:" + bot}
+	}
+	if g.cfg.BrowserChecks {
+		if reason := fakeBrowser(r.Header, req.https); reason != "" {
+			return verdict{decBlock, reason}
+		}
+	}
+	for _, rule := range g.cfg.BypassCookies {
+		if c, err := r.Cookie(rule.Name); err == nil && (rule.Value == nil || rule.Value.MatchString(c.Value)) {
+			return verdict{decAllow, "cookie:" + rule.Name}
+		}
+	}
+	err := g.checkPass(req)
+	switch {
+	case err == nil:
+		return verdict{decAllow, "token"}
+	case bot != "":
+		return verdict{decChallenge, "unverified-bot:" + bot}
+	default:
+		return verdict{decChallenge, err.Error()}
+	}
+}
+
+var errNoToken = errors.New("no-token")
+
+func (g *Gate) checkPass(req *request) error {
+	c, err := req.r.Cookie(g.cfg.CookieName)
+	if err != nil {
+		return errNoToken
+	}
+	return g.signer.checkPass(c.Value, req.key, g.now())
+}
+
+// ServeHTTP implements http.Handler.
+func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, Prefix) {
+		g.serveOwn(w, r)
+		return
+	}
+	if g.upstream == nil {
+		http.NotFound(w, r)
+		return
+	}
+	req := g.newRequest(r, r.Method, r.URL.RequestURI())
+	v := g.evaluate(req)
+	if v.decision != decAllow {
+		g.deny(w, req, v)
+		return
+	}
+	g.record(req, v)
+	g.upstream.ServeHTTP(w, r)
+}
+
+func (g *Gate) serveOwn(w http.ResponseWriter, r *http.Request) {
+	switch path := strings.TrimPrefix(r.URL.Path, Prefix); {
+	case path == "auth":
+		g.serveAuth(w, r)
+	case path == "verify":
+		g.serveVerify(w, r)
+	case path == "check":
+		g.serveCheck(w, r)
+	case path == "healthz":
+		plain(w, http.StatusOK, "ok")
+	case path == "static/challenge.js":
+		h := w.Header()
+		h.Set("Content-Type", "text/javascript; charset=utf-8")
+		h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		h.Set("Content-Length", strconv.Itoa(len(challengeJS)))
+		w.Write(challengeJS)
+	case strings.HasPrefix(path, "assets/") && g.assets != nil:
+		g.assets.ServeHTTP(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// serveAuth is the forward-auth endpoint: 200 lets the original request
+// through; any other response is meant to be returned to the client as is.
+func (g *Gate) serveAuth(w http.ResponseWriter, r *http.Request) {
+	method := r.Header.Get("X-Forwarded-Method")
+	if method == "" {
+		method = http.MethodGet
+	}
+	uri := r.Header.Get("X-Forwarded-Uri")
+	if uri == "" {
+		uri = "/"
+	}
+	req := g.newRequest(r, method, uri)
+	v := g.evaluate(req)
+	if v.decision != decAllow {
+		g.deny(w, req, v)
+		return
+	}
+	g.record(req, v)
+	w.WriteHeader(http.StatusOK)
+}
+
+func (g *Gate) deny(w http.ResponseWriter, req *request, v verdict) {
+	g.record(req, v)
+	if v.decision == decBlock {
+		plain(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	mode := "challenge"
+	switch req.method {
+	case http.MethodGet, http.MethodHead:
+	case http.MethodOptions:
+		plain(w, http.StatusForbidden, "Forbidden")
+		return
+	default:
+		mode = "resubmit"
+	}
+	token := g.signer.newChallenge(req.key, g.cfg.Difficulty, g.now())
+	d := g.pages.data(language(req.r.Header.Get("Accept-Language")), mode, token)
+	if err := g.pages.render(w, http.StatusForbidden, d); err != nil && !errors.Is(err, context.Canceled) {
+		g.log.Debug("render", "err", err)
+	}
+}
+
+func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		plain(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		plain(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	req := g.newRequest(r, r.Method, r.URL.RequestURI())
+	if reason := g.geo.check(req.ip); reason != "" {
+		g.record(req, verdict{decBlock, reason})
+		plain(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	if g.cfg.BrowserChecks {
+		if reason := fakeBrowser(r.Header, req.https); reason != "" {
+			g.record(req, verdict{decBlock, reason})
+			plain(w, http.StatusForbidden, "Forbidden")
+			return
+		}
+	}
+
+	now := g.now()
+	ch, err := g.signer.parseChallenge(r.PostForm.Get("t"), req.key, g.cfg.ChallengeTTL, now)
+	if err == nil && !checkWork(ch.seed, r.PostForm.Get("n"), ch.difficulty) {
+		err = errWork
+	}
+	if err == nil && !g.replay.add(ch.seed, now) {
+		err = errReplay
+	}
+	solveMS, _ := strconv.Atoi(r.PostForm.Get("ms"))
+	if err != nil {
+		g.metrics.inc("verify-fail", err.Error())
+		g.log.Info("verify-fail", g.attrs(req, err.Error())...)
+		plain(w, http.StatusForbidden, err.Error())
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     g.cfg.CookieName,
+		Value:    g.signer.newPass(req.key, now.Add(g.cfg.PassTTL)),
+		Path:     "/",
+		MaxAge:   int(g.cfg.PassTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   g.cfg.CookieSecure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	noStore(w.Header())
+	g.metrics.inc("verify-ok", "")
+	g.log.Info("verify-ok", append(g.attrs(req, ""), "difficulty", ch.difficulty, "solve_ms", solveMS)...)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveCheck answers 204 if the request carries a valid pass, letting the
+// challenge page detect browsers that drop the cookie.
+func (g *Gate) serveCheck(w http.ResponseWriter, r *http.Request) {
+	noStore(w.Header())
+	if g.checkPass(g.newRequest(r, r.Method, r.URL.RequestURI())) != nil {
+		plain(w, http.StatusForbidden, "no valid pass")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gate) record(req *request, v verdict) {
+	g.metrics.inc(v.decision, metricReason(v.reason))
+	level := slog.LevelInfo
+	if v.decision == decAllow && !strings.HasPrefix(v.reason, "bot:") {
+		level = slog.LevelDebug
+	}
+	if g.log.Enabled(req.r.Context(), level) {
+		g.log.Log(req.r.Context(), level, v.decision, g.attrs(req, v.reason)...)
+	}
+}
+
+// metricReason keeps label cardinality bounded.
+func metricReason(reason string) string {
+	if strings.HasPrefix(reason, "cidr:") {
+		return "cidr"
+	}
+	return reason
+}
+
+func (g *Gate) attrs(req *request, reason string) []any {
+	r := req.r
+	host := r.Host
+	if fh := r.Header.Get("X-Forwarded-Host"); fh != "" && g.cfg.ClientIPHeader != "" {
+		host = fh
+	}
+	return []any{
+		"reason", reason,
+		"ip", req.ip.String(),
+		"method", req.method,
+		"host", host,
+		"uri", req.uri,
+		"ua", r.UserAgent(),
+	}
+}
+
+func plain(w http.ResponseWriter, status int, body string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	noStore(h)
+	w.WriteHeader(status)
+	w.Write([]byte(body))
+}

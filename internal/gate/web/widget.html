@@ -1,0 +1,6 @@
+{{define "widget"}}<div id="tollbooth" class="tb" data-mode="{{.Mode}}" data-challenge="{{.Challenge}}" data-verify="{{.VerifyURL}}" data-check="{{.CheckURL}}" data-fail="{{.T.Fail}}" data-retry="{{.T.Retry}}" data-done="{{.T.Done}}" data-resend="{{.T.Resend}}" data-back="{{.T.Back}}">
+<div class="tb-track"><div class="tb-bar"></div></div>
+<p class="tb-status" aria-live="polite"></p>
+<noscript><p class="tb-noscript">{{.T.NoScript}}</p></noscript>
+</div>
+<script src="{{.ScriptURL}}" async></script>{{end}}
