@@ -244,11 +244,13 @@ func (f fakeResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Ad
 func TestBots(t *testing.T) {
 	g := newTestGate(t, nil)
 	g.bots.resolver = fakeResolver{
-		"66.249.66.1":                     {"crawl-66-249-66-1.googlebot.com."},
-		"crawl-66-249-66-1.googlebot.com": {"66.249.66.1"},
-		"203.0.113.9":                     {"evil.googlebot.com.attacker.net."},
-		"evil.googlebot.com.attacker.net": {"203.0.113.9"},
-		"198.51.100.5":                    {"crawl-66-249-66-1.googlebot.com."},
+		"66.249.66.1":                            {"crawl-66-249-66-1.googlebot.com."},
+		"crawl-66-249-66-1.googlebot.com":        {"66.249.66.1"},
+		"203.0.113.9":                            {"evil.googlebot.com.attacker.net."},
+		"evil.googlebot.com.attacker.net":        {"203.0.113.9"},
+		"198.51.100.5":                           {"crawl-66-249-66-1.googlebot.com."},
+		"35.208.10.138":                          {"138.10.208.35.bc.googleusercontent.com."},
+		"138.10.208.35.bc.googleusercontent.com": {"35.208.10.138"},
 	}
 	googlebot := "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
 	cases := []struct {
@@ -257,7 +259,8 @@ func TestBots(t *testing.T) {
 	}{
 		{googlebot, "66.249.66.1", 200},
 		{googlebot, "203.0.113.9", 402},
-		{googlebot, "198.51.100.5", 402}, // forward lookup doesn't match
+		{googlebot, "198.51.100.5", 402},  // forward lookup doesn't match
+		{googlebot, "35.208.10.138", 402}, // any Google Cloud VM
 		{"Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)", "203.0.113.1", 200},
 		{"facebookexternalhit/1.1", "203.0.113.1", 200},
 		{"curl/8.0", "203.0.113.1", 402},

@@ -21,7 +21,7 @@ func TestDefaults(t *testing.T) {
 	if !c.SecretRandom || len(c.Secret) != 32 || c.Difficulty != 16 || c.MaxDifficulty != 28 || c.ChallengeTTL != 30*time.Minute || c.Upstream != nil || c.CookieName != "tollbooth" {
 		t.Errorf("defaults: %+v", c)
 	}
-	if c.Bots[0].Match != "Googlebot" || len(c.Bots[0].Domains) != 3 {
+	if c.Bots[0].Match != "Googlebot" || len(c.Bots[0].Domains) != 2 {
 		t.Errorf("bots: %+v", c.Bots[0])
 	}
 }

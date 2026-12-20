@@ -95,7 +95,7 @@ type BotRule struct {
 }
 
 // DefaultBots is the bot list used when TOLLBOOTH_BOTS is unset.
-const DefaultBots = "Googlebot=googlebot.com|google.com|googleusercontent.com, " +
+const DefaultBots = "Googlebot=googlebot.com|google.com, " +
 	"Google-InspectionTool=googlebot.com|google.com, " +
 	"bingbot=search.msn.com, " +
 	"Applebot=applebot.apple.com, " +

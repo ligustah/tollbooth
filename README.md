@@ -174,7 +174,8 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 Default bots: Googlebot, Google-InspectionTool, bingbot, Applebot and YandexBot,
 each verified by DNS. DuckDuckBot, Discordbot, TelegramBot, Twitterbot,
 Slackbot, facebookexternalhit, WhatsApp and LinkedInBot are matched by user
-agent only.
+agent only, so anyone who sends one of those user agents passes freely. Remove
+them with your own `TOLLBOOTH_BOTS` if link previews matter less than that.
 
 ### Custom page
 
