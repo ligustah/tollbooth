@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 )
 
@@ -41,51 +40,20 @@ type text struct {
 	UnderAttack, Estimate string
 }
 
-var texts = map[string]text{
-	"en": {
-		Heading:         "One moment…",
-		Message:         "Your browser is running a quick check to keep bots out. It takes about a second and only happens once in a while.",
-		ResubmitHeading: "Not sent yet",
-		ResubmitMessage: "Your browser check had expired, so what you submitted was held back. The check is being renewed now.",
-		NoScript:        "This check needs JavaScript. Please enable it and reload the page.",
-		Fail:            "The check didn't go through. Please allow cookies for this site, then try again.",
-		Retry:           "Try again",
-		Loading:         "Done, you're through. Loading the page …",
-		Done:            "Done. Send it again to complete your submission (your browser may ask you to confirm), or go back to review it first.",
-		Resend:          "Send again",
-		Back:            "Go back",
-		UnderAttack:     "This site is receiving a lot of automated traffic right now, so the check takes longer than usual. Please keep this tab open.",
-		Estimate:        "Expected time on this device: about {t}.",
-	},
-	"de": {
-		Heading:         "Einen Moment …",
-		Message:         "Dein Browser führt eine kurze Prüfung durch, um Bots fernzuhalten. Das dauert etwa eine Sekunde und passiert nur ab und zu.",
-		ResubmitHeading: "Noch nicht gesendet",
-		ResubmitMessage: "Deine Browser-Prüfung war abgelaufen, deshalb wurde deine Eingabe zurückgehalten. Die Prüfung wird gerade erneuert.",
-		NoScript:        "Für diese Prüfung wird JavaScript benötigt. Bitte aktiviere es und lade die Seite neu.",
-		Fail:            "Die Prüfung hat nicht geklappt. Bitte erlaube Cookies für diese Seite und versuche es erneut.",
-		Retry:           "Erneut versuchen",
-		Loading:         "Geschafft. Die Seite wird geladen …",
-		Done:            "Fertig. Sende deine Eingabe erneut, um sie abzuschließen (dein Browser fragt eventuell nach), oder geh zurück, um sie vorher zu prüfen.",
-		Resend:          "Erneut senden",
-		Back:            "Zurück",
-		UnderAttack:     "Diese Seite bekommt gerade sehr viel automatisierten Verkehr, deshalb dauert die Prüfung länger als sonst. Bitte lass diesen Tab geöffnet.",
-		Estimate:        "Voraussichtliche Dauer auf diesem Gerät: etwa {t}.",
-	},
-}
-
-// language picks the first supported language in an Accept-Language header,
-// in the order listed.
-func language(accept string) string {
-	for part := range strings.SplitSeq(accept, ",") {
-		tag, _, _ := strings.Cut(part, ";")
-		primary, _, _ := strings.Cut(strings.TrimSpace(tag), "-")
-		primary = strings.ToLower(primary)
-		if _, ok := texts[primary]; ok {
-			return primary
-		}
-	}
-	return "en"
+var texts = text{
+	Heading:         "One moment…",
+	Message:         "Your browser is running a quick check to keep bots out. It takes about a second and only happens once in a while.",
+	ResubmitHeading: "Not sent yet",
+	ResubmitMessage: "Your browser check had expired, so what you submitted was held back. The check is being renewed now.",
+	NoScript:        "This check needs JavaScript. Please enable it and reload the page.",
+	Fail:            "The check didn't go through. Please allow cookies for this site, then try again.",
+	Retry:           "Try again",
+	Loading:         "Done, you're through. Loading the page …",
+	Done:            "Done. Send it again to complete your submission (your browser may ask you to confirm), or go back to review it first.",
+	Resend:          "Send again",
+	Back:            "Go back",
+	UnderAttack:     "This site is receiving a lot of automated traffic right now, so the check takes longer than usual. Please keep this tab open.",
+	Estimate:        "Expected time on this device: about {t}.",
 }
 
 // pageData is what page templates are executed with. Custom templates must
@@ -138,7 +106,7 @@ func newPages(siteName, templatePath string) (*pages, error) {
 	p.tmpl = t
 
 	var probe bytes.Buffer
-	if err := t.Execute(&probe, p.data("en", "challenge", "1.1.x.y")); err != nil {
+	if err := t.Execute(&probe, p.data("challenge", "1.1.x.y")); err != nil {
 		return nil, fmt.Errorf("template: %w", err)
 	}
 	if bytes.Count(probe.Bytes(), []byte(`id="tollbooth"`)) != 1 {
@@ -147,10 +115,10 @@ func newPages(siteName, templatePath string) (*pages, error) {
 	return p, nil
 }
 
-func (p *pages) data(lang, mode, token string) *pageData {
-	t := texts[lang]
+func (p *pages) data(mode, token string) *pageData {
+	t := texts
 	d := &pageData{
-		Lang:      lang,
+		Lang:      "en",
 		SiteName:  p.siteName,
 		Mode:      mode,
 		Heading:   t.Heading,

@@ -345,20 +345,6 @@ func TestForwardAuth(t *testing.T) {
 	}
 }
 
-func TestLanguage(t *testing.T) {
-	for in, want := range map[string]string{
-		"":                        "en",
-		"de-DE,de;q=0.9,en;q=0.8": "de",
-		"fr-FR,de;q=0.5":          "de",
-		"en-US,en;q=0.9":          "en",
-		"fr":                      "en",
-	} {
-		if got := language(in); got != want {
-			t.Errorf("language(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestCustomTemplate(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, s string) string {

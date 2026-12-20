@@ -261,7 +261,7 @@ func (g *Gate) deny(w http.ResponseWriter, req *request, v verdict) {
 	}
 	g.record(req, v, "difficulty", difficulty, "risk", strings.Join(signals, ","))
 	token := g.signer.newChallenge(req.key, difficulty, lineage, class, bucketID(fp), now)
-	d := g.pages.data(language(req.r.Header.Get("Accept-Language")), mode, token)
+	d := g.pages.data(mode, token)
 	d.UnderAttack = lineage == noLineage && attack > g.cfg.Difficulty
 	if err := g.pages.render(w, http.StatusPaymentRequired, d); err != nil && !errors.Is(err, context.Canceled) {
 		g.log.Debug("render", "err", err)
