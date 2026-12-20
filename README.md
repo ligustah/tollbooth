@@ -49,19 +49,31 @@ bounded set of used seeds, which rejects replays.
 Difficulty is the number of leading zero bits the browser must find, so each
 step doubles the work. It adapts on its own:
 
-- **Per browser class.** Requests are bucketed by user agent into classes such
-  as `chrome-windows`, `chrome-android` and `safari-ios`. Every minute,
-  tollbooth compares a class's solves by first-time visitors with
-  `max(TOLLBOOTH_ADAPTIVE_MIN_RATE, TOLLBOOTH_ADAPTIVE_FACTOR × baseline)`. The
-  baseline is the class's usual solve rate, a moving average with a 6-hour half
-  life.
-  - Above that threshold, the class's difficulty goes up one step, to at most
-    `TOLLBOOTH_MAX_DIFFICULTY`.
-  - After 5 minutes below half of it, the difficulty comes down one step.
-  - The baseline only learns while the class is not escalated, and slowly, so
+- **Per fingerprint and per browser class.** Every challenge is counted in two
+  buckets:
+  - a browser class from the user agent, such as `chrome-windows`,
+    `chrome-android` or `safari-ios`;
+  - a fingerprint within it: the class, the client's HTTP version, its
+    `Accept-Encoding` set, its first language and the set of header names it
+    sent. Up to 4096 fingerprints are tracked.
+
+  Every minute, tollbooth compares each bucket's solves by first-time visitors
+  with `max(TOLLBOOTH_ADAPTIVE_MIN_RATE, TOLLBOOTH_ADAPTIVE_FACTOR × baseline)`.
+  The baseline is the bucket's usual solve rate, a moving average with a 6-hour
+  half life.
+  - Above the threshold, the bucket goes up by log2(solves ÷ threshold) steps,
+    at least one. So a large flood reaches `TOLLBOOTH_MAX_DIFFICULTY` within a
+    few minutes.
+  - After 5 minutes below half of the threshold, it comes down one step.
+  - The baseline only learns while the bucket is not escalated, and slowly, so
     an attack can't teach it to accept the attack.
-  - A crawler that imitates one browser makes only that browser's new visitors
-    pay more.
+  - A client pays the higher of its fingerprint's and its class's difficulty.
+  - Solves in an escalated fingerprint do not count for the class. A crawler
+    with a stable fingerprint therefore pays alone. One that varies its headers
+    spreads over many fingerprints, and then its whole class pays.
+- **Under attack.** While a client's difficulty is above the base, the page
+  says the site is under heavy automated traffic. After a second, it shows the
+  expected time on that device.
 - **Returning visitors.** A pass that stopped working because the IP changed or
   it expired still proves an earlier solve. Its holder gets the base difficulty,
   even while their class is escalated. This works up to
@@ -78,6 +90,20 @@ Set `TOLLBOOTH_ADAPTIVE_MIN_RATE` above a class's normal peak of first-time
 visitors per minute. The default suits small sites. On a busy site, a low value
 keeps the busiest class escalated.
 
+Expected solve times. Browsers run up to 8 workers in JavaScript, at about
+3.5 M hashes/s per desktop core; native code is roughly 10× faster per core.
+Each solve's time varies a lot around the expected value. The desktop column
+is measured; the phone columns are estimates.
+
+| Difficulty | Hashes | Desktop | Fast phone | Slow phone | One server core (JS) |
+|---|---|---|---|---|---|
+| 16 | 65 k | instant | instant | < 0.1 s | 0.02 s |
+| 20 | 1 M | < 0.1 s | 0.2 s | 0.5 s | 0.3 s |
+| 22 | 4 M | 0.2 s | 0.7 s | 2 s | 1.2 s |
+| 24 | 17 M | 0.6 s | 3 s | 8 s | 5 s |
+| 26 | 67 M | 2.4 s | 11 s | 35 s | 19 s |
+| 28 | 268 M | 10 s | 45 s | 2 min | 77 s |
+
 To replay a Caddy JSON access log through the adaptive controller, run:
 
 ```sh
@@ -92,17 +118,18 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_UPSTREAM` | – | Enables reverse-proxy mode, e.g. `http://app:8080`. |
 | `TOLLBOOTH_PRESERVE_HOST` | `true` | |
 | `TOLLBOOTH_CLIENT_IP_HEADER` | – | Header set by the trusted front proxy, e.g. `X-Real-IP`; for `X-Forwarded-For` the rightmost entry is used. Also enables trust in `X-Forwarded-Proto`/`-Host`. Empty: the TCP peer. |
+| `TOLLBOOTH_CLIENT_PROTO_HEADER` | – | Header in which the front proxy passes the client's HTTP version (Caddy: `{http.request.proto}`). Feeds the fingerprint; without it, behind a proxy the version is unknown. |
 | `TOLLBOOTH_IPV6_PREFIX` | `64` | IPv6 passes are bound to this prefix length. |
 | `TOLLBOOTH_SECRET` / `TOLLBOOTH_SECRET_FILE` | random | At least 32 characters. Without one, passes do not survive a restart. |
 | `TOLLBOOTH_DIFFICULTY` | `16` | Base difficulty in leading zero bits, 1–30. Each step doubles the work. |
-| `TOLLBOOTH_MAX_DIFFICULTY` | base + 4 | Ceiling for adaptive escalation; set it equal to the base to turn escalation off. |
-| `TOLLBOOTH_ADAPTIVE_MIN_RATE` | `30` | First-time solves per minute in one class below which the class never escalates. |
-| `TOLLBOOTH_ADAPTIVE_FACTOR` | `4` | Escalate when a class solves this many times its baseline. |
+| `TOLLBOOTH_MAX_DIFFICULTY` | base + 12, at most 30 | Ceiling for adaptive escalation; set it equal to the base to turn escalation off. |
+| `TOLLBOOTH_ADAPTIVE_MIN_RATE` | `30` | First-time solves per minute in one bucket below which it never escalates. |
+| `TOLLBOOTH_ADAPTIVE_FACTOR` | `4` | Escalate when a bucket solves this many times its baseline. |
 | `TOLLBOOTH_RETURNING_LIMIT` | `3` | Base-difficulty re-solves per day for a returning visitor's pass; `0` turns this off. |
 | `TOLLBOOTH_RETURNING_GRACE` | `720h` | How long after expiry a pass still counts as a returning visitor's. |
-| `TOLLBOOTH_CHALLENGE_TTL` | `5m` | |
+| `TOLLBOOTH_CHALLENGE_TTL` | `30m` | Long enough for a slow phone at the ceiling. |
 | `TOLLBOOTH_PASS_TTL` | `168h` | |
-| `TOLLBOOTH_REPLAY_CAP` | `200000` | Maximum number of used seeds remembered per 6-minute window. |
+| `TOLLBOOTH_REPLAY_CAP` | `200000` | Maximum number of used seeds remembered per challenge TTL + 1 minute. |
 | `TOLLBOOTH_COOKIE_NAME` | `tollbooth` | |
 | `TOLLBOOTH_COOKIE_SECURE` | `true` | |
 | `TOLLBOOTH_BYPASS_PATH` | – | A regular expression matched against path and query. |
@@ -134,9 +161,11 @@ HTTPS:
 ### Custom page
 
 The template receives `.Lang`, `.SiteName`, `.Mode` (`challenge` or
-`resubmit`), `.Heading`, `.Message`, `.T` (all strings) and `.AssetsURL`. It
+`resubmit`), `.UnderAttack`, `.Heading`, `.Message`, `.T` (all strings) and
+`.AssetsURL`. It
 must render `{{template "widget" .}}` exactly once. The widget is the progress
-bar (`.tb-track`, `.tb-bar`), the status line (`.tb-status`), the buttons
+bar (`.tb-track`, `.tb-bar`), the under-attack notice (`.tb-notice`) and
+estimate (`.tb-estimate`), the status line (`.tb-status`), the buttons
 (`.tb-button`), a noscript note and the script tag. Start from
 [internal/gate/web/page.html](internal/gate/web/page.html).
 
@@ -156,9 +185,10 @@ The logs are JSON on stdout, one line per decision (`challenge`, `block`,
 with the IP, method, host, URI and user agent.
 
 The metrics are `tollbooth_requests_total{decision,reason}`,
-`tollbooth_difficulty{class}` and `tollbooth_replay_entries`. Successful
+`tollbooth_difficulty{class}`, `tollbooth_escalated_fingerprints` and
+`tollbooth_replay_entries`. Successful
 verifications are counted under the reasons `new` and `returning`. When a
-class's difficulty changes, a `difficulty` line is logged.
+class's or fingerprint's difficulty changes, a `difficulty` line is logged.
 
 ## Caddy (forward-auth)
 
@@ -166,16 +196,19 @@ class's difficulty changes, a `difficulty` line is logged.
 handle /.tollbooth/* {
 	reverse_proxy tollbooth:8923 {
 		header_up X-Real-IP {remote_host}
+		header_up X-Client-Proto {http.request.proto}
 	}
 }
 handle {
 	forward_auth tollbooth:8923 {
 		uri /.tollbooth/auth
 		header_up X-Real-IP {remote_host}
+		header_up X-Client-Proto {http.request.proto}
 	}
 	reverse_proxy app:8080
 }
 ```
 
-Run tollbooth with `TOLLBOOTH_CLIENT_IP_HEADER=X-Real-IP`. The client IP must
+Run tollbooth with `TOLLBOOTH_CLIENT_IP_HEADER=X-Real-IP` and
+`TOLLBOOTH_CLIENT_PROTO_HEADER=X-Client-Proto`. The client IP must
 be the same in both blocks, or passes will not match.

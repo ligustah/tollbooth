@@ -64,31 +64,35 @@ func randomID(n int) string {
 	return b64.EncodeToString(b)
 }
 
-// challenge is "<unix>.<difficulty>.<seed>.<lineage>.<mac>", bound to the IP
-// key through the MAC. The proof of work is a decimal nonce such that
-// sha256(seed + nonce) has difficulty leading zero bits. lineage is the
-// returning visitor's pass lineage, or noLineage.
+// challenge is "<unix>.<difficulty>.<seed>.<lineage>.<class>.<bucket>.<mac>",
+// bound to the IP key through the MAC. The proof of work is a decimal nonce
+// such that sha256(seed + nonce) has difficulty leading zero bits. lineage is
+// the returning visitor's pass lineage, or noLineage; class and bucket name
+// the adaptive buckets the challenge was priced for.
 type challenge struct {
 	issued     time.Time
 	difficulty int
 	seed       string
 	lineage    string
+	class      string
+	bucket     string
 }
 
-func (s *signer) newChallenge(ipKey string, difficulty int, lineage string, now time.Time) string {
+func (s *signer) newChallenge(ipKey string, difficulty int, lineage, class, bucket string, now time.Time) string {
 	ts := strconv.FormatInt(now.Unix(), 10)
 	d := strconv.Itoa(difficulty)
 	seed := randomID(16)
-	return ts + "." + d + "." + seed + "." + lineage + "." + b64.EncodeToString(mac(s.challengeKey, ts, d, seed, lineage, ipKey))
+	sig := mac(s.challengeKey, ts, d, seed, lineage, class, bucket, ipKey)
+	return strings.Join([]string{ts, d, seed, lineage, class, bucket, b64.EncodeToString(sig)}, ".")
 }
 
 func (s *signer) parseChallenge(token, ipKey string, ttl time.Duration, now time.Time) (challenge, error) {
 	parts := strings.Split(token, ".")
-	if len(parts) != 5 || len(parts[2]) != 22 {
+	if len(parts) != 7 || len(parts[2]) != 22 {
 		return challenge{}, errMalformed
 	}
-	sig, err := b64.DecodeString(parts[4])
-	if err != nil || !hmac.Equal(sig, mac(s.challengeKey, parts[0], parts[1], parts[2], parts[3], ipKey)) {
+	sig, err := b64.DecodeString(parts[6])
+	if err != nil || !hmac.Equal(sig, mac(s.challengeKey, parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], ipKey)) {
 		return challenge{}, errSignature
 	}
 	ts, err1 := strconv.ParseInt(parts[0], 10, 64)
@@ -100,7 +104,7 @@ func (s *signer) parseChallenge(token, ipKey string, ttl time.Duration, now time
 	if age := now.Sub(issued); age > ttl || age < -time.Minute {
 		return challenge{}, errExpired
 	}
-	return challenge{issued: issued, difficulty: d, seed: parts[2], lineage: parts[3]}, nil
+	return challenge{issued: issued, difficulty: d, seed: parts[2], lineage: parts[3], class: parts[4], bucket: parts[5]}, nil
 }
 
 func validNonce(n string) bool {

@@ -15,7 +15,9 @@ h1{margin:0 0 .5rem;font-size:1.375rem;font-weight:600}
 p{margin:0 0 1rem;color:var(--muted)}
 .tb-track{height:4px;border-radius:2px;background:var(--track);overflow:hidden;margin:1.5rem 0 1rem}
 .tb-bar{height:100%;width:0;background:var(--accent);transition:width .2s ease-out}
-.tb-status:empty{display:none}
+.tb-status:empty,.tb-estimate:empty{display:none}
+.tb-notice{padding:.75rem 1rem;border-left:3px solid #c98a12;background:rgba(201,138,18,.1);color:var(--fg);border-radius:4px}
+.tb-estimate{font-size:.875rem}
 .tb-button{font:inherit;margin:0 .5rem .5rem 0;padding:.5rem 1rem;border:1px solid var(--accent);border-radius:6px;background:none;color:var(--accent);cursor:pointer}
 .tb-button:first-of-type{background:var(--accent);color:var(--bg)}
 </style>
@@ -24,7 +26,7 @@ p{margin:0 0 1rem;color:var(--muted)}
 <main>
 {{if .SiteName}}<p class="site">{{.SiteName}}</p>{{end}}
 <h1>{{.Heading}}</h1>
-<p>{{.Message}}</p>
+{{if not .UnderAttack}}<p>{{.Message}}</p>{{end}}
 {{template "widget" .}}
 </main>
 </body>

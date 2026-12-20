@@ -78,11 +78,24 @@
     var token = data("challenge"), parts = token.split(".");
     var d = +parts[1], seed = parts[2];
     var bar = el.querySelector(".tb-bar"), status = el.querySelector(".tb-status");
+    var estimate = el.querySelector(".tb-estimate");
     var expected = Math.pow(2, d), hashes = 0, t0 = Date.now();
-    var finished = false, fellBack = false, workers = [];
+    var finished = false, fellBack = false, workers = [], estimated = false;
 
+    function duration(s) {
+      return s < 90 ? Math.max(1, Math.round(s)) + " s" : Math.round(s / 60) + " min";
+    }
+
+    // progress also shows the expected solve time once the hash rate is
+    // known, if it is long enough to be worth mentioning.
     function progress() {
       if (bar) bar.style.width = (95 * (1 - Math.exp(-hashes / expected))).toFixed(1) + "%";
+      var elapsed = (Date.now() - t0) / 1000;
+      if (!estimated && estimate && elapsed > 1 && hashes > 0) {
+        estimated = true;
+        var total = expected / (hashes / elapsed);
+        if (total > 3) estimate.textContent = data("estimate").replace("{t}", duration(total));
+      }
     }
 
     function stopWorkers() {

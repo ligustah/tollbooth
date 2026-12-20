@@ -34,6 +34,9 @@ type text struct {
 	ResubmitHeading, ResubmitMessage string
 	NoScript, Fail, Retry            string
 	Done, Resend, Back               string
+	// UnderAttack is shown while the difficulty is raised; Estimate is
+	// filled in by the page with the expected time, replacing "{t}".
+	UnderAttack, Estimate string
 }
 
 var texts = map[string]text{
@@ -48,6 +51,8 @@ var texts = map[string]text{
 		Done:            "Done. Send it again to complete your submission (your browser may ask you to confirm), or go back to review it first.",
 		Resend:          "Send again",
 		Back:            "Go back",
+		UnderAttack:     "This site is receiving a lot of automated traffic right now, so the check takes longer than usual. Please keep this tab open.",
+		Estimate:        "Expected time on this device: about {t}.",
 	},
 	"de": {
 		Heading:         "Einen Moment …",
@@ -60,6 +65,8 @@ var texts = map[string]text{
 		Done:            "Fertig. Sende deine Eingabe erneut, um sie abzuschließen (dein Browser fragt eventuell nach), oder geh zurück, um sie vorher zu prüfen.",
 		Resend:          "Erneut senden",
 		Back:            "Zurück",
+		UnderAttack:     "Diese Seite bekommt gerade sehr viel automatisierten Verkehr, deshalb dauert die Prüfung länger als sonst. Bitte lass diesen Tab geöffnet.",
+		Estimate:        "Voraussichtliche Dauer auf diesem Gerät: etwa {t}.",
 	},
 }
 
@@ -80,13 +87,15 @@ func language(accept string) string {
 // pageData is what page templates are executed with. Custom templates must
 // render {{template "widget" .}} once.
 type pageData struct {
-	Lang      string
-	SiteName  string
-	Mode      string // "challenge" or "resubmit"
-	Heading   string
-	Message   string
-	T         text
-	AssetsURL string
+	Lang     string
+	SiteName string
+	Mode     string // "challenge" or "resubmit"
+	// UnderAttack is true while this client's difficulty is raised.
+	UnderAttack bool
+	Heading     string
+	Message     string
+	T           text
+	AssetsURL   string
 
 	Challenge string
 	VerifyURL string

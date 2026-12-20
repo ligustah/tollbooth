@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"net/netip"
 	"os"
 	"regexp"
@@ -29,7 +30,7 @@ func TestBacktest(t *testing.T) {
 		factor  float64
 	}{{30, 4}, {10, 4}, {60, 4}} {
 		t.Run(fmt.Sprintf("minRate=%d,factor=%g", p.minRate, p.factor), func(t *testing.T) {
-			backtest(t, reqs, 16, 20, p.minRate, p.factor)
+			backtest(t, reqs, 16, 28, p.minRate, p.factor)
 		})
 	}
 }
@@ -41,11 +42,15 @@ type logReq struct {
 	uri    string
 	ua     string
 	status int
+	proto  string
+	header http.Header
 }
 
-// staticRE marks subresource requests; IPs that make them are counted as
-// real browsers in the report, and they are never gated.
+// staticRE marks subresource requests, which are never gated.
 var staticRE = regexp.MustCompile(`(?i)\.(css|js|png|gif|jpe?g|webp|svg|ico|woff2?)(\?|$)`)
+
+// assetRE marks stylesheet and script loads, which crawlers rarely make.
+var assetRE = regexp.MustCompile(`(?i)\.(css|js)(\?|$)`)
 
 // bypassed reports whether the front proxy skips the gate for uri, using
 // TOLLBOOTH_BYPASS_PATH as the runtime config does.
@@ -76,6 +81,7 @@ func loadCaddyLog(t *testing.T, path string) []logReq {
 			Status  int     `json:"status"`
 			Request struct {
 				ClientIP string              `json:"client_ip"`
+				Proto    string              `json:"proto"`
 				Method   string              `json:"method"`
 				URI      string              `json:"uri"`
 				Headers  map[string][]string `json:"headers"`
@@ -90,10 +96,11 @@ func loadCaddyLog(t *testing.T, path string) []logReq {
 		}
 		sec, frac := math.Modf(e.TS)
 		r := logReq{ts: time.Unix(int64(sec), int64(frac*1e9)), ip: ip.Unmap(), method: e.Request.Method,
-			uri: e.Request.URI, status: e.Status}
-		if ua := e.Request.Headers["User-Agent"]; len(ua) > 0 {
-			r.ua = ua[0]
+			uri: e.Request.URI, status: e.Status, proto: e.Request.Proto, header: http.Header{}}
+		for k, v := range e.Request.Headers {
+			r.header[http.CanonicalHeaderKey(k)] = v
 		}
+		r.ua = r.header.Get("User-Agent")
 		out = append(out, r)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ts.Before(out[j].ts) })
@@ -105,13 +112,14 @@ func backtest(t *testing.T, reqs []logReq, base, maxD, minRate int, factor float
 
 	browserLike := map[string]bool{}
 	for _, r := range reqs {
-		if staticRE.MatchString(r.uri) {
+		if assetRE.MatchString(r.uri) {
 			browserLike[ipKey(r.ip, 64)] = true
 		}
 	}
 
 	type solve struct {
 		class   string
+		fp      string
 		d       int
 		browser bool
 	}
@@ -143,21 +151,29 @@ func backtest(t *testing.T, reqs []logReq, base, maxD, minRate int, factor float
 			continue
 		}
 		passes[key] = true
-		class := uaClass(r.ua)
-		solves = append(solves, solve{class, a.difficulty(class), browserLike[key]})
-		a.solved(class)
+		class, fp := uaClass(r.ua), fingerprint(r.header, r.proto)
+		solves = append(solves, solve{class, fp, a.difficulty(class, fp), browserLike[key]})
+		a.solved(class, bucketID(fp))
 	}
 
 	type tally struct {
-		n, elevated int
-		work        float64
+		n, elevated, maxD int
+		work              float64
 	}
 	byGroup := map[string]*tally{}
 	byClass := map[string]*tally{}
+	byPrint := map[string]*tally{}
 	for _, s := range solves {
-		g := "crawler (no static fetches)"
 		if s.browser {
-			g = "browser (fetched static files)"
+			if byPrint[s.fp] == nil {
+				byPrint[s.fp] = &tally{}
+			}
+			byPrint[s.fp].n++
+			byPrint[s.fp].work += math.Pow(2, float64(s.d-base))
+		}
+		g := "crawler (no css/js fetches)"
+		if s.browser {
+			g = "browser (fetched css/js)"
 		}
 		for _, mk := range []struct {
 			m map[string]*tally
@@ -169,23 +185,29 @@ func backtest(t *testing.T, reqs []logReq, base, maxD, minRate int, factor float
 			}
 			m[k].n++
 			m[k].work += math.Pow(2, float64(s.d-base))
+			m[k].maxD = max(m[k].maxD, s.d)
 			if s.d > base {
 				m[k].elevated++
 			}
 		}
 	}
 
+	t.Logf("fingerprints tracked at end: %d, escalated: %v", len(a.prints), a.escalatedPrints())
 	t.Logf("log span %s, %d requests, %d gated, %d solves (new IPs)", reqs[len(reqs)-1].ts.Sub(reqs[0].ts).Round(time.Minute), len(reqs), gated, len(solves))
 	for _, k := range sortedKeys(byGroup) {
 		v := byGroup[k]
-		t.Logf("  %-32s %6d solves, %5.1f%% at elevated difficulty, avg work %.2fx base", k, v.n, 100*float64(v.elevated)/float64(v.n), v.work/float64(v.n))
+		t.Logf("  %-32s %6d solves, %5.1f%% at elevated difficulty, avg work %.1fx base, max %d", k, v.n, 100*float64(v.elevated)/float64(v.n), v.work/float64(v.n), v.maxD)
 	}
 	t.Logf("by class:")
 	for _, k := range sortedKeys(byClass) {
 		v := byClass[k]
-		t.Logf("  %-16s %6d solves, %5.1f%% elevated, avg work %.2fx", k, v.n, 100*float64(v.elevated)/float64(v.n), v.work/float64(v.n))
+		t.Logf("  %-26s %6d solves, %5.1f%% elevated, avg work %.1fx, max %d", k, v.n, 100*float64(v.elevated)/float64(v.n), v.work/float64(v.n), v.maxD)
 	}
-	t.Logf("difficulty changes (%d):", len(transitions))
+	t.Logf("fingerprints of browser solves:")
+	for _, k := range sortedKeys(byPrint) {
+		t.Logf("  %4d solves, avg work %7.1fx  %s", byPrint[k].n, byPrint[k].work/float64(byPrint[k].n), k)
+	}
+	t.Logf("class difficulty changes (%d):", len(transitions))
 	for i, tr := range transitions {
 		if i == 40 {
 			t.Logf("  … %d more", len(transitions)-40)

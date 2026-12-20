@@ -76,6 +76,7 @@ func New(cfg *config.Config, log *slog.Logger, upstream http.Handler) (*Gate, er
 	go g.adaptive.run(g.stop)
 	g.metrics.gauge("tollbooth_replay_entries", func() float64 { return float64(g.replay.size()) })
 	g.metrics.gaugeVec("tollbooth_difficulty", "class", g.adaptive.levels)
+	g.metrics.gauge("tollbooth_escalated_fingerprints", g.adaptive.escalatedPrints)
 	if cfg.AssetsDir != "" {
 		files := http.FileServer(http.Dir(cfg.AssetsDir))
 		g.assets = http.StripPrefix(Prefix+"assets", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,12 +109,28 @@ type request struct {
 	ip     netip.Addr
 	key    string
 	https  bool
+	// proto is the client's HTTP version, or "" if unknown behind a proxy.
+	proto string
 }
 
 func (g *Gate) newRequest(r *http.Request, method, uri string) *request {
 	ip := ClientIP(r, g.cfg.ClientIPHeader)
-	https := r.TLS != nil || g.cfg.ClientIPHeader != "" && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-	return &request{r: r, method: method, uri: uri, ip: ip, key: ipKey(ip, g.cfg.IPv6Prefix), https: https}
+	proxied := g.cfg.ClientIPHeader != ""
+	https := r.TLS != nil || proxied && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	proto := r.Proto
+	if proxied {
+		proto = ""
+		if g.cfg.ClientProtoHeader != "" {
+			proto = r.Header.Get(g.cfg.ClientProtoHeader)
+		}
+	}
+	return &request{r: r, method: method, uri: uri, ip: ip, key: ipKey(ip, g.cfg.IPv6Prefix), https: https, proto: proto}
+}
+
+// fingerprint is req's adaptive fingerprint bucket.
+func (g *Gate) fingerprint(req *request) string {
+	return fingerprint(req.r.Header, req.proto,
+		http.CanonicalHeaderKey(g.cfg.ClientIPHeader), http.CanonicalHeaderKey(g.cfg.ClientProtoHeader))
 }
 
 type verdict struct {
@@ -249,12 +266,14 @@ func (g *Gate) deny(w http.ResponseWriter, req *request, v verdict) {
 		mode = "resubmit"
 	}
 	now := g.now()
-	lineage, difficulty := noLineage, g.adaptive.difficulty(uaClass(req.r.UserAgent()))
+	class, fp := uaClass(req.r.UserAgent()), g.fingerprint(req)
+	lineage, difficulty := noLineage, g.adaptive.difficulty(class, fp)
 	if v.lineage != "" && g.redemptions.available(v.lineage, now) {
 		lineage, difficulty = v.lineage, g.cfg.Difficulty
 	}
-	token := g.signer.newChallenge(req.key, difficulty, lineage, now)
+	token := g.signer.newChallenge(req.key, difficulty, lineage, class, bucketID(fp), now)
 	d := g.pages.data(language(req.r.Header.Get("Accept-Language")), mode, token)
+	d.UnderAttack = difficulty > g.cfg.Difficulty
 	if err := g.pages.render(w, http.StatusForbidden, d); err != nil && !errors.Is(err, context.Canceled) {
 		g.log.Debug("render", "err", err)
 	}
@@ -309,11 +328,10 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	class := uaClass(r.UserAgent())
 	lineage, kind := ch.lineage, "returning"
 	if !returning {
 		lineage, kind = newLineage(), "new"
-		g.adaptive.solved(class)
+		g.adaptive.solved(ch.class, ch.bucket)
 	}
 	maxAge := g.cfg.PassTTL
 	if g.cfg.ReturningLimit > 0 {
@@ -330,7 +348,7 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 	})
 	noStore(w.Header())
 	g.metrics.inc("verify-ok", kind)
-	g.log.Info("verify-ok", append(g.attrs(req, kind), "class", class, "difficulty", ch.difficulty, "solve_ms", solveMS)...)
+	g.log.Info("verify-ok", append(g.attrs(req, kind), "class", ch.class, "difficulty", ch.difficulty, "solve_ms", solveMS)...)
 	w.WriteHeader(http.StatusNoContent)
 }
 

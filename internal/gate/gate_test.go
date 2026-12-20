@@ -169,7 +169,7 @@ func TestVerifyRejects(t *testing.T) {
 
 	g.now = func() time.Time { return time.Now().Add(6 * time.Minute) }
 	token, nonce = solve(t, do(g, http.MethodGet, "/", nil).Body.String())
-	g.now = func() time.Time { return time.Now().Add(12 * time.Minute) }
+	g.now = func() time.Time { return time.Now().Add(37 * time.Minute) }
 	if w := verify(g, token, nonce); w.Body.String() != "expired" {
 		t.Errorf("expired: %d %s", w.Code, w.Body)
 	}

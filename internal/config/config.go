@@ -28,7 +28,11 @@ type Config struct {
 	// ClientIPHeader names the header carrying the client IP set by a trusted
 	// front proxy. Empty means the TCP peer address is the client.
 	ClientIPHeader string
-	IPv6Prefix     int
+	// ClientProtoHeader names the header in which the front proxy passes the
+	// client's HTTP version, e.g. HTTP/2.0. It feeds the adaptive
+	// fingerprint.
+	ClientProtoHeader string
+	IPv6Prefix        int
 
 	Secret       []byte
 	SecretRandom bool
@@ -102,27 +106,28 @@ func FromEnv() (*Config, error) {
 func Load(getenv func(string) string) (*Config, error) {
 	e := env{get: getenv}
 	c := &Config{
-		Listen:          e.str("TOLLBOOTH_LISTEN", ":8923"),
-		MetricsListen:   e.str("TOLLBOOTH_METRICS_LISTEN", ""),
-		PreserveHost:    e.bool("TOLLBOOTH_PRESERVE_HOST", true),
-		ClientIPHeader:  e.str("TOLLBOOTH_CLIENT_IP_HEADER", ""),
-		IPv6Prefix:      e.int("TOLLBOOTH_IPV6_PREFIX", 64, 1, 128),
-		Difficulty:      e.int("TOLLBOOTH_DIFFICULTY", 16, 1, 30),
-		AdaptiveMinRate: e.int("TOLLBOOTH_ADAPTIVE_MIN_RATE", 30, 1, 1_000_000),
-		AdaptiveFactor:  e.float("TOLLBOOTH_ADAPTIVE_FACTOR", 4, 1.5, 1000),
-		ReturningLimit:  e.int("TOLLBOOTH_RETURNING_LIMIT", 3, 0, 1000),
-		ReturningGrace:  e.duration("TOLLBOOTH_RETURNING_GRACE", 30*24*time.Hour),
-		ChallengeTTL:    e.duration("TOLLBOOTH_CHALLENGE_TTL", 5*time.Minute),
-		PassTTL:         e.duration("TOLLBOOTH_PASS_TTL", 7*24*time.Hour),
-		ReplayCap:       e.int("TOLLBOOTH_REPLAY_CAP", 200_000, 1000, 100_000_000),
-		CookieName:      e.str("TOLLBOOTH_COOKIE_NAME", "tollbooth"),
-		CookieSecure:    e.bool("TOLLBOOTH_COOKIE_SECURE", true),
-		VerifyBots:      e.bool("TOLLBOOTH_VERIFY_BOTS", true),
-		BrowserChecks:   e.bool("TOLLBOOTH_BROWSER_CHECKS", true),
-		GeoIPDBs:        fields(e.str("TOLLBOOTH_GEOIP_DB", "")),
-		SiteName:        e.str("TOLLBOOTH_SITE_NAME", ""),
-		TemplatePath:    e.str("TOLLBOOTH_TEMPLATE", ""),
-		AssetsDir:       e.str("TOLLBOOTH_ASSETS_DIR", ""),
+		Listen:            e.str("TOLLBOOTH_LISTEN", ":8923"),
+		MetricsListen:     e.str("TOLLBOOTH_METRICS_LISTEN", ""),
+		PreserveHost:      e.bool("TOLLBOOTH_PRESERVE_HOST", true),
+		ClientIPHeader:    e.str("TOLLBOOTH_CLIENT_IP_HEADER", ""),
+		ClientProtoHeader: e.str("TOLLBOOTH_CLIENT_PROTO_HEADER", ""),
+		IPv6Prefix:        e.int("TOLLBOOTH_IPV6_PREFIX", 64, 1, 128),
+		Difficulty:        e.int("TOLLBOOTH_DIFFICULTY", 16, 1, 30),
+		AdaptiveMinRate:   e.int("TOLLBOOTH_ADAPTIVE_MIN_RATE", 30, 1, 1_000_000),
+		AdaptiveFactor:    e.float("TOLLBOOTH_ADAPTIVE_FACTOR", 4, 1.5, 1000),
+		ReturningLimit:    e.int("TOLLBOOTH_RETURNING_LIMIT", 3, 0, 1000),
+		ReturningGrace:    e.duration("TOLLBOOTH_RETURNING_GRACE", 30*24*time.Hour),
+		ChallengeTTL:      e.duration("TOLLBOOTH_CHALLENGE_TTL", 30*time.Minute),
+		PassTTL:           e.duration("TOLLBOOTH_PASS_TTL", 7*24*time.Hour),
+		ReplayCap:         e.int("TOLLBOOTH_REPLAY_CAP", 200_000, 1000, 100_000_000),
+		CookieName:        e.str("TOLLBOOTH_COOKIE_NAME", "tollbooth"),
+		CookieSecure:      e.bool("TOLLBOOTH_COOKIE_SECURE", true),
+		VerifyBots:        e.bool("TOLLBOOTH_VERIFY_BOTS", true),
+		BrowserChecks:     e.bool("TOLLBOOTH_BROWSER_CHECKS", true),
+		GeoIPDBs:          fields(e.str("TOLLBOOTH_GEOIP_DB", "")),
+		SiteName:          e.str("TOLLBOOTH_SITE_NAME", ""),
+		TemplatePath:      e.str("TOLLBOOTH_TEMPLATE", ""),
+		AssetsDir:         e.str("TOLLBOOTH_ASSETS_DIR", ""),
 	}
 
 	if err := c.LogLevel.UnmarshalText([]byte(e.str("TOLLBOOTH_LOG_LEVEL", "info"))); err != nil {
@@ -204,7 +209,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		e.fail("TOLLBOOTH_GEOIP_DB", errors.New("required for TOLLBOOTH_BLOCK_COUNTRIES and TOLLBOOTH_BLOCK_ASNS"))
 	}
 
-	c.MaxDifficulty = e.int("TOLLBOOTH_MAX_DIFFICULTY", min(c.Difficulty+4, 30), c.Difficulty, 30)
+	c.MaxDifficulty = e.int("TOLLBOOTH_MAX_DIFFICULTY", min(c.Difficulty+12, 30), c.Difficulty, 30)
 
 	if c.ChallengeTTL <= 0 || c.PassTTL <= 0 || c.ReturningGrace < 0 {
 		e.fail("TOLLBOOTH_*_TTL", errors.New("must be positive"))
