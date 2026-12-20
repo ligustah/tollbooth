@@ -1,4 +1,4 @@
-{{define "widget"}}<div id="tollbooth" class="tb" data-mode="{{.Mode}}" data-challenge="{{.Challenge}}" data-verify="{{.VerifyURL}}" data-check="{{.CheckURL}}" data-fail="{{.T.Fail}}" data-retry="{{.T.Retry}}" data-done="{{.T.Done}}" data-resend="{{.T.Resend}}" data-back="{{.T.Back}}" data-estimate="{{.T.Estimate}}">
+{{define "widget"}}<div id="tollbooth" class="tb" data-mode="{{.Mode}}" data-challenge="{{.Challenge}}" data-verify="{{.VerifyURL}}" data-check="{{.CheckURL}}" data-fail="{{.T.Fail}}" data-retry="{{.T.Retry}}" data-done="{{.T.Done}}" data-resend="{{.T.Resend}}" data-back="{{.T.Back}}" data-loading="{{.T.Loading}}" data-estimate="{{.T.Estimate}}">
 {{if .UnderAttack}}<p class="tb-notice">{{.T.UnderAttack}}</p>
 {{end}}<div class="tb-track"><div class="tb-bar"></div></div>
 <p class="tb-estimate" aria-live="polite"></p>

@@ -117,6 +117,15 @@
 
     function reload() { location.reload(); }
 
+    // proceed reloads into the real page, which the browser keeps hidden
+    // until its first bytes arrive, so say that the check is over.
+    function proceed() {
+      if (estimate) estimate.textContent = "";
+      el.className += " tb-loading";
+      show(data("loading"), []);
+      reload();
+    }
+
     function fail() {
       finished = true;
       stopWorkers();
@@ -151,7 +160,7 @@
         if (data("mode") === "resubmit") {
           return show(data("done"), [[data("resend"), reload], [data("back"), function () { history.back(); }]]);
         }
-        if (mayReload()) reload(); else fail();
+        if (mayReload()) proceed(); else fail();
       });
     }
 

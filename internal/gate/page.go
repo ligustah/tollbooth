@@ -34,6 +34,8 @@ type text struct {
 	ResubmitHeading, ResubmitMessage string
 	NoScript, Fail, Retry            string
 	Done, Resend, Back               string
+	// Loading is shown after a successful check while the page reloads.
+	Loading string
 	// UnderAttack is shown while the difficulty is raised; Estimate is
 	// filled in by the page with the expected time, replacing "{t}".
 	UnderAttack, Estimate string
@@ -48,6 +50,7 @@ var texts = map[string]text{
 		NoScript:        "This check needs JavaScript. Please enable it and reload the page.",
 		Fail:            "The check didn't go through. Please allow cookies for this site, then try again.",
 		Retry:           "Try again",
+		Loading:         "Done, you're through. Loading the page …",
 		Done:            "Done. Send it again to complete your submission (your browser may ask you to confirm), or go back to review it first.",
 		Resend:          "Send again",
 		Back:            "Go back",
@@ -62,6 +65,7 @@ var texts = map[string]text{
 		NoScript:        "Für diese Prüfung wird JavaScript benötigt. Bitte aktiviere es und lade die Seite neu.",
 		Fail:            "Die Prüfung hat nicht geklappt. Bitte erlaube Cookies für diese Seite und versuche es erneut.",
 		Retry:           "Erneut versuchen",
+		Loading:         "Geschafft. Die Seite wird geladen …",
 		Done:            "Fertig. Sende deine Eingabe erneut, um sie abzuschließen (dein Browser fragt eventuell nach), oder geh zurück, um sie vorher zu prüfen.",
 		Resend:          "Erneut senden",
 		Back:            "Zurück",
