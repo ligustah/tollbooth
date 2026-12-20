@@ -115,7 +115,7 @@ func TestChallengeFlow(t *testing.T) {
 	g := newTestGate(t, nil)
 
 	w := do(g, http.MethodGet, "/thread-1.html?page=2", nil)
-	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `id="tollbooth"`) {
+	if w.Code != http.StatusPaymentRequired || !strings.Contains(w.Body.String(), `id="tollbooth"`) {
 		t.Fatalf("want challenge page, got %d %s", w.Code, w.Body)
 	}
 	if cc := w.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
@@ -133,7 +133,7 @@ func TestChallengeFlow(t *testing.T) {
 	if w := do(g, http.MethodGet, Prefix+"check", nil, withCookie(c)); w.Code != http.StatusNoContent {
 		t.Errorf("check: %d", w.Code)
 	}
-	if w := do(g, http.MethodGet, "/", nil, withCookie(c), withIP("198.51.100.1")); w.Code != http.StatusForbidden {
+	if w := do(g, http.MethodGet, "/", nil, withCookie(c), withIP("198.51.100.1")); w.Code != http.StatusPaymentRequired {
 		t.Errorf("pass from another IP: %d", w.Code)
 	}
 }
@@ -144,7 +144,7 @@ func TestIPv6PrefixBinding(t *testing.T) {
 	if w := do(g, http.MethodGet, "/", nil, withCookie(c), withIP("2001:db8:1:2:abcd::9")); w.Code != http.StatusOK {
 		t.Errorf("same /64: %d", w.Code)
 	}
-	if w := do(g, http.MethodGet, "/", nil, withCookie(c), withIP("2001:db8:1:3::1")); w.Code != http.StatusForbidden {
+	if w := do(g, http.MethodGet, "/", nil, withCookie(c), withIP("2001:db8:1:3::1")); w.Code != http.StatusPaymentRequired {
 		t.Errorf("other /64: %d", w.Code)
 	}
 }
@@ -182,7 +182,7 @@ func TestPassExpiry(t *testing.T) {
 	g := newTestGate(t, map[string]string{"TOLLBOOTH_PASS_TTL": "1h"})
 	c := solvePass(t, g, "203.0.113.7")
 	g.now = func() time.Time { return time.Now().Add(61 * time.Minute) }
-	if w := do(g, http.MethodGet, "/", nil, withCookie(c)); w.Code != http.StatusForbidden {
+	if w := do(g, http.MethodGet, "/", nil, withCookie(c)); w.Code != http.StatusPaymentRequired {
 		t.Errorf("expired pass: %d", w.Code)
 	}
 }
@@ -190,13 +190,13 @@ func TestPassExpiry(t *testing.T) {
 func TestMethods(t *testing.T) {
 	g := newTestGate(t, nil)
 	post := do(g, http.MethodPost, "/newreply.php", strings.NewReader("message=hi"))
-	if post.Code != http.StatusForbidden || !strings.Contains(post.Body.String(), `data-mode="resubmit"`) {
+	if post.Code != http.StatusPaymentRequired || !strings.Contains(post.Body.String(), `data-mode="resubmit"`) {
 		t.Errorf("POST: %d %s", post.Code, post.Body)
 	}
 	if w := do(g, http.MethodOptions, "/", nil); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "tollbooth") {
 		t.Errorf("OPTIONS: %d %s", w.Code, w.Body)
 	}
-	if w := do(g, http.MethodHead, "/", nil); w.Code != http.StatusForbidden {
+	if w := do(g, http.MethodHead, "/", nil); w.Code != http.StatusPaymentRequired {
 		t.Errorf("HEAD: %d", w.Code)
 	}
 }
@@ -215,9 +215,9 @@ func TestBypass(t *testing.T) {
 	}{
 		{"path", "/misc.php?twc=auth&x=1", nil, 200},
 		{"robots", "/robots.txt", nil, 200},
-		{"path prefix only", "/robots.txt.php", nil, 403},
+		{"path prefix only", "/robots.txt.php", nil, 402},
 		{"member", "/", []reqOpt{withCookie(member)}, 200},
-		{"forged member", "/", []reqOpt{withCookie(&http.Cookie{Name: "mybbuser", Value: "x"})}, 403},
+		{"forged member", "/", []reqOpt{withCookie(&http.Cookie{Name: "mybbuser", Value: "x"})}, 402},
 		{"any value", "/", []reqOpt{withCookie(&http.Cookie{Name: "othersession", Value: "1"})}, 200},
 	}
 	for _, c := range cases {
@@ -256,11 +256,11 @@ func TestBots(t *testing.T) {
 		want   int
 	}{
 		{googlebot, "66.249.66.1", 200},
-		{googlebot, "203.0.113.9", 403},
-		{googlebot, "198.51.100.5", 403}, // forward lookup doesn't match
+		{googlebot, "203.0.113.9", 402},
+		{googlebot, "198.51.100.5", 402}, // forward lookup doesn't match
 		{"Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)", "203.0.113.1", 200},
 		{"facebookexternalhit/1.1", "203.0.113.1", 200},
-		{"curl/8.0", "203.0.113.1", 403},
+		{"curl/8.0", "203.0.113.1", 402},
 	}
 	for _, c := range cases {
 		if w := do(g, http.MethodGet, "/", nil, withUA(c.ua), withIP(c.ip)); w.Code != c.want {
@@ -328,7 +328,7 @@ func TestForwardAuth(t *testing.T) {
 		return do(g, http.MethodGet, Prefix+"auth", nil, opts...)
 	}
 	w := auth("GET", "/showthread.php?tid=5")
-	if w.Code != http.StatusForbidden {
+	if w.Code != http.StatusPaymentRequired {
 		t.Fatalf("no token: %d", w.Code)
 	}
 	token, nonce := solve(t, w.Body.String())

@@ -74,7 +74,7 @@ func TestSuspicionDifficulty(t *testing.T) {
 				r.Header[k] = v
 			}
 		})
-		if w.Code != http.StatusForbidden {
+		if w.Code != http.StatusPaymentRequired {
 			t.Fatalf("status %d", w.Code)
 		}
 		return w.Body.String()

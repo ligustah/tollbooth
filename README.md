@@ -13,7 +13,7 @@ to run JavaScript and make a second request before it reaches the app.
 The same binary serves both modes at the same time:
 
 - **Forward-auth.** The front proxy asks `GET /.tollbooth/auth` before each
-  request. `200` means let it through. Any other answer, such as the `403`
+  request. `200` means let it through. Any other answer, such as the `402`
   challenge page, goes to the client as is. Tollbooth reads `X-Forwarded-Method`,
   `X-Forwarded-Uri`, the client IP header and the original `Cookie`.
 - **Reverse proxy.** Set `TOLLBOOTH_UPSTREAM`, and allowed requests are proxied
