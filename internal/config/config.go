@@ -58,6 +58,10 @@ type Config struct {
 
 	CookieName   string
 	CookieSecure bool
+	// AuthRenew is how /.tollbooth/auth hands out a renewed pass: "redirect"
+	// answers a GET or HEAD with a 307 back to the same URL carrying the
+	// cookie; "cookie" sets it on the 200, for proxies that forward it.
+	AuthRenew string
 
 	BypassPath    *regexp.Regexp
 	BypassCookies []CookieRule
@@ -134,6 +138,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		ReplayCap:         e.int("TOLLBOOTH_REPLAY_CAP", 200_000, 1000, 100_000_000),
 		CookieName:        e.str("TOLLBOOTH_COOKIE_NAME", "tollbooth"),
 		CookieSecure:      e.bool("TOLLBOOTH_COOKIE_SECURE", true),
+		AuthRenew:         e.str("TOLLBOOTH_AUTH_RENEW", "redirect"),
 		VerifyBots:        e.bool("TOLLBOOTH_VERIFY_BOTS", true),
 		BotAllowance:      e.int("TOLLBOOTH_BOT_ALLOWANCE", 30, 0, 1_000_000),
 		BrowserChecks:     e.bool("TOLLBOOTH_BROWSER_CHECKS", true),
@@ -141,6 +146,10 @@ func Load(getenv func(string) string) (*Config, error) {
 		SiteName:          e.str("TOLLBOOTH_SITE_NAME", ""),
 		TemplatePath:      e.str("TOLLBOOTH_TEMPLATE", ""),
 		AssetsDir:         e.str("TOLLBOOTH_ASSETS_DIR", ""),
+	}
+
+	if c.AuthRenew != "redirect" && c.AuthRenew != "cookie" {
+		e.fail("TOLLBOOTH_AUTH_RENEW", errors.New(`must be "redirect" or "cookie"`))
 	}
 
 	if err := c.LogLevel.UnmarshalText([]byte(e.str("TOLLBOOTH_LOG_LEVEL", "info"))); err != nil {

@@ -213,10 +213,6 @@ func TestPassRenewal(t *testing.T) {
 	if fresh == nil {
 		t.Fatal("not renewed past half its lifetime")
 	}
-	auth := do(g, http.MethodGet, Prefix+"auth", nil, withCookie(old), withHeader("X-Forwarded-Uri", "/"))
-	if renewed(auth) == nil {
-		t.Error("forward-auth did not renew")
-	}
 
 	at(90 * time.Minute)
 	if w := do(g, http.MethodGet, "/", nil, withCookie(old)); w.Code != http.StatusPaymentRequired {
@@ -225,6 +221,54 @@ func TestPassRenewal(t *testing.T) {
 	if w := do(g, http.MethodGet, "/", nil, withCookie(fresh)); w.Code != http.StatusOK {
 		t.Errorf("renewed pass: %d", w.Code)
 	}
+}
+
+func TestAuthRenewal(t *testing.T) {
+	renewCookie := func(w *httptest.ResponseRecorder) bool {
+		for _, c := range w.Result().Cookies() {
+			if c.Name == "tollbooth" {
+				return true
+			}
+		}
+		return false
+	}
+	setup := func(mode string) (func(method, uri string, c *http.Cookie) *httptest.ResponseRecorder, *http.Cookie, *http.Cookie) {
+		g := newTestGate(t, map[string]string{"TOLLBOOTH_PASS_TTL": "1h", "TOLLBOOTH_AUTH_RENEW": mode})
+		c, other := solvePass(t, g, "203.0.113.7"), solvePass(t, g, "203.0.113.7")
+		g.now = func() time.Time { return time.Now().Add(40 * time.Minute) }
+		auth := func(method, uri string, c *http.Cookie) *httptest.ResponseRecorder {
+			return do(g, http.MethodGet, Prefix+"auth", nil, withCookie(c),
+				withHeader("X-Forwarded-Method", method), withHeader("X-Forwarded-Uri", uri))
+		}
+		return auth, c, other
+	}
+
+	t.Run("redirect", func(t *testing.T) {
+		auth, old, other := setup("redirect")
+		w := auth("GET", "/showthread.php?tid=5", old)
+		if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/showthread.php?tid=5" || !renewCookie(w) {
+			t.Fatalf("GET: %d %q cookie=%v", w.Code, w.Header().Get("Location"), renewCookie(w))
+		}
+		if w := auth("GET", "/", old); w.Code != http.StatusOK {
+			t.Errorf("same old pass again: %d, want 200", w.Code)
+		}
+
+		for _, uri := range []string{"//evil.example/", `/\evil.example/`} {
+			if w := auth("GET", uri, other); w.Code != http.StatusOK {
+				t.Errorf("%s: %d, want 200", uri, w.Code)
+			}
+		}
+		if w := auth("POST", "/newreply.php", other); w.Code != http.StatusOK || !renewCookie(w) {
+			t.Errorf("POST: %d cookie=%v", w.Code, renewCookie(w))
+		}
+	})
+
+	t.Run("cookie", func(t *testing.T) {
+		auth, old, _ := setup("cookie")
+		if w := auth("GET", "/", old); w.Code != http.StatusOK || !renewCookie(w) {
+			t.Errorf("GET: %d cookie=%v", w.Code, renewCookie(w))
+		}
+	})
 }
 
 func TestMethods(t *testing.T) {

@@ -153,6 +153,7 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_RETURNING_GRACE` | `720h` | How long after expiry a pass still counts as a returning visitor's. |
 | `TOLLBOOTH_CHALLENGE_TTL` | `30m` | Long enough for a slow phone at the ceiling. |
 | `TOLLBOOTH_PASS_TTL` | `168h` | Renewed once less than half is left. |
+| `TOLLBOOTH_AUTH_RENEW` | `redirect` | How `/.tollbooth/auth` hands out a renewed pass: `redirect` or `cookie` (see [Caddy](#caddy-forward-auth)). |
 | `TOLLBOOTH_REPLAY_CAP` | `200000` | Maximum number of used seeds remembered per challenge TTL + 1 minute. |
 | `TOLLBOOTH_COOKIE_NAME` | `tollbooth` | |
 | `TOLLBOOTH_COOKIE_SECURE` | `true` | |
@@ -235,9 +236,14 @@ handle {
 }
 ```
 
-`forward_auth` drops the `Set-Cookie` of a `200` answer, so renewed passes
-never reach the browser and visitors solve again when the pass runs out. To
-deliver them, spell `forward_auth` out:
+A renewed pass has to reach the browser, but `forward_auth` drops the
+`Set-Cookie` of a `200` answer. With `TOLLBOOTH_AUTH_RENEW=redirect`, the
+default, tollbooth answers that `GET` or `HEAD` with a `307` back to the same
+URL instead, carrying the new cookie; the browser follows it once. Other
+methods pass and renew on the next page view.
+
+To skip the extra round trip, set `TOLLBOOTH_AUTH_RENEW=cookie` and spell
+`forward_auth` out so the cookie on the `200` is passed on:
 
 ```caddyfile
 handle {

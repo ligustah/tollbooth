@@ -40,9 +40,12 @@ type Gate struct {
 	metrics     *metrics
 	adaptive    *adaptive
 	redemptions *redemptions
-	assets      http.Handler
-	now         func() time.Time
-	stop        chan struct{}
+	// renewed holds passes just renewed by redirect, so a browser that
+	// drops the cookie is let through instead of redirected in a loop.
+	renewed *replaySet
+	assets  http.Handler
+	now     func() time.Time
+	stop    chan struct{}
 }
 
 // New builds a Gate. upstream may be nil for forward-auth-only use, in which
@@ -69,6 +72,7 @@ func New(cfg *config.Config, log *slog.Logger, upstream http.Handler) (*Gate, er
 		metrics:     newMetrics(),
 		adaptive:    newAdaptive(cfg.Difficulty, cfg.MaxDifficulty, cfg.AdaptiveMinRate, cfg.AdaptiveFactor, log),
 		redemptions: newRedemptions(cfg.ReturningLimit, 24*time.Hour),
+		renewed:     newReplaySet(time.Minute, 100_000),
 		now:         time.Now,
 		stop:        make(chan struct{}),
 	}
@@ -246,7 +250,14 @@ func (g *Gate) serveAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	g.record(req, v)
 	if v.renew {
-		http.SetCookie(w, g.passCookie(req, v.lineage, g.now()))
+		now := g.now()
+		http.SetCookie(w, g.passCookie(req, v.lineage, now))
+		if g.renewByRedirect(req, now) {
+			noStore(w.Header())
+			w.Header().Set("Location", req.uri)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -341,6 +352,20 @@ func (g *Gate) serveVerify(w http.ResponseWriter, r *http.Request) {
 	g.metrics.inc("verify-ok", kind)
 	g.log.Info("verify-ok", append(g.attrs(req, kind), "class", ch.class, "difficulty", ch.difficulty, "solve_ms", solveMS)...)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// renewByRedirect reports whether a renewed pass should reach the client on a
+// redirect back to the same URL. Only GET and HEAD are redirected, a request
+// URI that could leave the site never is, and each old pass only once.
+func (g *Gate) renewByRedirect(req *request, now time.Time) bool {
+	if g.cfg.AuthRenew != "redirect" || (req.method != http.MethodGet && req.method != http.MethodHead) {
+		return false
+	}
+	if !strings.HasPrefix(req.uri, "/") || strings.HasPrefix(req.uri, "//") || strings.HasPrefix(req.uri, "/\\") {
+		return false
+	}
+	old, err := req.r.Cookie(g.cfg.CookieName)
+	return err == nil && g.renewed.add(old.Value, now)
 }
 
 func (g *Gate) passCookie(req *request, lineage string, now time.Time) *http.Cookie {
