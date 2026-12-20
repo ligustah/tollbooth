@@ -272,6 +272,33 @@ func TestBots(t *testing.T) {
 	}
 }
 
+func TestBotAllowance(t *testing.T) {
+	g := newTestGate(t, map[string]string{"TOLLBOOTH_BOT_ALLOWANCE": "3"})
+	now := time.Now()
+	g.now = func() time.Time { return now }
+	get := func(ua string) int { return do(g, http.MethodGet, "/", nil, withUA(ua), withIP("203.0.113.1")).Code }
+	discord := "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
+
+	for i := range 3 {
+		if c := get(discord); c != 200 {
+			t.Fatalf("request %d within allowance: %d", i+1, c)
+		}
+	}
+	if c := get(discord); c != 402 {
+		t.Fatalf("past allowance: %d, want 402", c)
+	}
+	if c := get("facebookexternalhit/1.1"); c != 200 {
+		t.Fatalf("another bot: %d, want 200", c)
+	}
+	now = now.Add(20 * time.Second)
+	if c := get(discord); c != 200 {
+		t.Fatalf("after refill: %d, want 200", c)
+	}
+	if c := get(discord); c != 402 {
+		t.Fatalf("refill is one per 20s: %d, want 402", c)
+	}
+}
+
 func TestBrowserChecks(t *testing.T) {
 	g := newTestGate(t, nil)
 	https := withHeader("X-Forwarded-Proto", "https")

@@ -159,6 +159,7 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 | `TOLLBOOTH_BYPASS_COOKIES` | – | Space-separated `name` or `name=regex`, e.g. `mybbuser=^[0-9]+_[A-Za-z0-9]{50}$`. |
 | `TOLLBOOTH_BOTS` | see below | Comma-separated `UA-substring[=domain\|domain]`. |
 | `TOLLBOOTH_VERIFY_BOTS` | `true` | Check reverse and forward DNS for rules that list domains. |
+| `TOLLBOOTH_BOT_ALLOWANCE` | `30` | Requests per minute each bot without DNS verification gets for free. `0` challenges them always. |
 | `TOLLBOOTH_BROWSER_CHECKS` | `true` | Header contradictions count as a risk signal. |
 | `TOLLBOOTH_GEOIP_DB` | – | Space-separated `.mmdb` paths in GeoLite2, DB-IP Lite or IPinfo Lite format. |
 | `TOLLBOOTH_RISKY_COUNTRIES` | – | Risk signal, e.g. `CN, RU`. Needs `TOLLBOOTH_GEOIP_DB`. |
@@ -174,8 +175,11 @@ TOLLBOOTH_BACKTEST_LOG=caddy.log TOLLBOOTH_BYPASS_PATH='^/robots\.txt' go test .
 Default bots: Googlebot, Google-InspectionTool, bingbot, Applebot and YandexBot,
 each verified by DNS. DuckDuckBot, Discordbot, TelegramBot, Twitterbot,
 Slackbot, facebookexternalhit, WhatsApp and LinkedInBot are matched by user
-agent only, so anyone who sends one of those user agents passes freely. Remove
-them with your own `TOLLBOOTH_BOTS` if link previews matter less than that.
+agent only. Anyone can send those user agents, so each of them passes only
+while its allowance lasts (`TOLLBOOTH_BOT_ALLOWANCE` per minute). A flood of
+fake Discordbots then gets the challenge, and only Discord's link previews
+suffer until it stops. Every listed bot adds its own allowance, so keep the
+list short.
 
 ### Custom page
 

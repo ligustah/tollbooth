@@ -28,8 +28,29 @@ type botVerifier struct {
 	resolver resolver
 	slots    chan struct{}
 
-	mu    sync.Mutex
-	cache map[string]botCacheEntry
+	mu        sync.Mutex
+	cache     map[string]botCacheEntry
+	allowance map[string]*tokenBucket
+}
+
+// tokenBucket is a token bucket refilled at its capacity per minute.
+type tokenBucket struct {
+	capacity, tokens float64
+	last             time.Time
+}
+
+func (b *tokenBucket) take(now time.Time) bool {
+	if b.last.IsZero() {
+		b.tokens = b.capacity
+	} else if elapsed := now.Sub(b.last); elapsed > 0 {
+		b.tokens = min(b.capacity, b.tokens+elapsed.Minutes()*b.capacity)
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 type botCacheEntry struct {
@@ -44,25 +65,35 @@ const (
 	botLookupTimeout = 3 * time.Second
 )
 
-func newBotVerifier(rules []config.BotRule, verify bool) *botVerifier {
-	return &botVerifier{
-		rules:    rules,
-		verify:   verify,
-		resolver: net.DefaultResolver,
-		slots:    make(chan struct{}, 32),
-		cache:    make(map[string]botCacheEntry),
+func newBotVerifier(rules []config.BotRule, verify bool, perMinute int) *botVerifier {
+	b := &botVerifier{
+		rules:     rules,
+		verify:    verify,
+		resolver:  net.DefaultResolver,
+		slots:     make(chan struct{}, 32),
+		cache:     make(map[string]botCacheEntry),
+		allowance: make(map[string]*tokenBucket),
 	}
+	for _, r := range rules {
+		b.allowance[r.Match] = &tokenBucket{capacity: float64(perMinute)}
+	}
+	return b
 }
 
 // check returns the matching rule's name, or "" if the user agent claims no
-// known bot, and whether the claim holds.
-func (b *botVerifier) check(ctx context.Context, ua string, ip netip.Addr) (string, bool) {
+// known bot, and whether the claim holds. A bot that cannot be verified by
+// DNS holds while its rule's allowance lasts, so a flood of fakes only costs
+// that one bot its free pass.
+func (b *botVerifier) check(ctx context.Context, ua string, ip netip.Addr, now time.Time) (string, bool) {
 	for _, r := range b.rules {
 		if !strings.Contains(ua, r.Match) {
 			continue
 		}
 		if !b.verify || len(r.Domains) == 0 {
-			return r.Match, true
+			b.mu.Lock()
+			ok := b.allowance[r.Match].take(now)
+			b.mu.Unlock()
+			return r.Match, ok
 		}
 		return r.Match, b.verified(ctx, r, ip)
 	}

@@ -64,6 +64,9 @@ type Config struct {
 
 	Bots       []BotRule
 	VerifyBots bool
+	// BotAllowance is how many requests per minute each bot rule without
+	// DNS verification lets through; past it, that bot is challenged.
+	BotAllowance int
 
 	// BrowserChecks makes header contradictions a risk signal.
 	BrowserChecks bool
@@ -130,6 +133,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		CookieName:        e.str("TOLLBOOTH_COOKIE_NAME", "tollbooth"),
 		CookieSecure:      e.bool("TOLLBOOTH_COOKIE_SECURE", true),
 		VerifyBots:        e.bool("TOLLBOOTH_VERIFY_BOTS", true),
+		BotAllowance:      e.int("TOLLBOOTH_BOT_ALLOWANCE", 30, 0, 1_000_000),
 		BrowserChecks:     e.bool("TOLLBOOTH_BROWSER_CHECKS", true),
 		GeoIPDBs:          fields(e.str("TOLLBOOTH_GEOIP_DB", "")),
 		SiteName:          e.str("TOLLBOOTH_SITE_NAME", ""),

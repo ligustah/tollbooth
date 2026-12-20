@@ -63,7 +63,7 @@ func New(cfg *config.Config, log *slog.Logger, upstream http.Handler) (*Gate, er
 		upstream:    upstream,
 		signer:      newSigner(cfg.Secret),
 		replay:      newReplaySet(cfg.ChallengeTTL+time.Minute, cfg.ReplayCap),
-		bots:        newBotVerifier(cfg.Bots, cfg.VerifyBots),
+		bots:        newBotVerifier(cfg.Bots, cfg.VerifyBots, cfg.BotAllowance),
 		geo:         geo,
 		pages:       pages,
 		metrics:     newMetrics(),
@@ -144,7 +144,7 @@ func (g *Gate) evaluate(req *request) verdict {
 	if g.cfg.BypassPath != nil && g.cfg.BypassPath.MatchString(req.uri) {
 		return verdict{decision: decAllow, reason: "path"}
 	}
-	bot, verified := g.bots.check(r.Context(), r.UserAgent(), req.ip)
+	bot, verified := g.bots.check(r.Context(), r.UserAgent(), req.ip, g.now())
 	if verified {
 		return verdict{decision: decAllow, reason: "bot:" + bot}
 	}
